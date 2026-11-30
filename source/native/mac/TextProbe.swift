@@ -281,6 +281,8 @@ func textAt(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid: pi
 // MARK: - OCR (ScreenCaptureKit + Vision)
 
 let captureSize = CGSize(width: 1000, height: 480)
+/// Tried first: most text under a pointer (a subtitle, a line in an app) fits a strip; about a third of the pixels.
+let stripSize = CGSize(width: 720, height: 200)
 
 func displayFor(_ p: CGPoint) -> (CGDirectDisplayID, CGRect)? {
     var id: CGDirectDisplayID = 0, n: UInt32 = 0
@@ -298,20 +300,28 @@ final class Flag { private let lock = NSLock(); private var v: Bool?
     var value: Bool? { get { lock.lock(); defer { lock.unlock() }; return v } set { lock.lock(); v = newValue; lock.unlock() } } }
 let screenGranted = Flag()
 
-func capture(around p: CGPoint, own: Set<pid_t>) -> Shot {
+/// The list of windows to leave out of a capture (YomiDesktop's own popup) changes rarely: asked again after 5 s.
+final class ContentCache { private let lock = NSLock(); private var value: (SCShareableContent, DispatchTime)?
+    func get() -> SCShareableContent? { lock.lock(); defer { lock.unlock() }
+        guard let (c, t) = value, DispatchTime.now().uptimeNanoseconds - t.uptimeNanoseconds < 5_000_000_000 else { return nil }; return c }
+    func set(_ c: SCShareableContent) { lock.lock(); value = (c, .now()); lock.unlock() } }
+let shareableContent = ContentCache()
+
+func capture(around p: CGPoint, size: CGSize = captureSize, own: Set<pid_t>) -> Shot {
     guard let (display, bounds) = displayFor(p) else { return .failed }
-    let w = min(captureSize.width, bounds.width), h = min(captureSize.height, bounds.height)
+    let w = min(size.width, bounds.width), h = min(size.height, bounds.height)
     let x = min(max(p.x - w / 2, bounds.minX), bounds.maxX - w), y = min(max(p.y - h / 2, bounds.minY), bounds.maxY - h)
     let region = CGRect(x: x, y: y, width: w, height: h)
     let done = DispatchSemaphore(value: 0), box = ShotBox()
     Task {
         defer { done.signal() }
-        let content: SCShareableContent
-        do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+        var content: SCShareableContent
+        if let cached = shareableContent.get() { content = cached }
+        else { do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true); shareableContent.set(content) }
         catch {
             let declined = (error as NSError).domain == SCStreamErrorDomain && (error as NSError).code == SCStreamError.Code.userDeclined.rawValue
             box.set(declined ? .denied : .failed); return
-        }
+        } }
         guard let scDisplay = content.displays.first(where: { $0.displayID == display }) else { return }
         let ours = content.applications.filter { own.contains($0.processID) }
         let filter = SCContentFilter(display: scDisplay, excludingApplications: ours, exceptingWindows: [])
@@ -330,36 +340,40 @@ func capture(around p: CGPoint, own: Set<pid_t>) -> Shot {
     return shot
 }
 
-struct OcrHit { let text: String; let offset: Int; let rect: CGRect; let confidence: Float }
+struct OcrHit { let text: String; let offset: Int; let rect: CGRect; let confidence: Float; let line: CGRect }
+typealias OcrLine = (text: VNRecognizedText, rect: CGRect, region: CGRect)
 
-/// Finds the recognised character under `p`. `region` maps the image onto global points (top-left origin).
-func recognise(_ image: CGImage, region: CGRect, at p: CGPoint) -> OcrHit? {
+/// Recognises the lines in an image. `region` maps the image onto global points (top-left origin).
+func ocrLines(_ image: CGImage, region: CGRect) -> [OcrLine] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["ja-JP", "en-US"]
     request.usesLanguageCorrection = false
     try? VNImageRequestHandler(cgImage: image).perform([request])
-    func toGlobal(_ b: CGRect) -> CGRect {
-        CGRect(x: region.minX + b.minX * region.width, y: region.minY + (1 - b.maxY) * region.height,
-               width: b.width * region.width, height: b.height * region.height)
+    return (request.results ?? []).compactMap { o in
+        guard let c = o.topCandidates(1).first else { return nil }
+        return (c, toGlobal(o.boundingBox, region), region)
     }
+}
+func toGlobal(_ b: CGRect, _ region: CGRect) -> CGRect {
+    CGRect(x: region.minX + b.minX * region.width, y: region.minY + (1 - b.maxY) * region.height,
+           width: b.width * region.width, height: b.height * region.height)
+}
+
+/// Finds the recognised character under `p` among `lines` (the nearest line within `reach` points).
+func pick(_ lines: [OcrLine], at p: CGPoint, reach: CGFloat = 24) -> OcrHit? {
     func distance(_ r: CGRect) -> CGFloat {
         let dx = max(r.minX - p.x, 0, p.x - r.maxX), dy = max(r.minY - p.y, 0, p.y - r.maxY)
         return (dx * dx + dy * dy).squareRoot()
     }
-    let lines = (request.results ?? []).compactMap { o -> (VNRecognizedText, CGRect)? in
-        guard let c = o.topCandidates(1).first else { return nil }
-        return (c, toGlobal(o.boundingBox))
-    }
-    debug("ocr: \(lines.count) lines, nearest \(lines.map { Int(distance($0.1)) }.min().map(String.init) ?? "none") pt")
-    guard let (line, lineRect) = lines.filter({ distance($0.1) <= 24 }).min(by: { distance($0.1) < distance($1.1) }) else { return nil }
+    guard let (line, lineRect, region) = lines.filter({ distance($0.rect) <= reach }).min(by: { distance($0.rect) < distance($1.rect) }) else { return nil }
     let s = line.string
     var best: (index: String.Index, rect: CGRect, d: CGFloat)?
     var i = s.startIndex
     while i < s.endIndex {
         let next = s.index(after: i)
         if !s[i].isWhitespace, let box = try? line.boundingBox(for: i..<next)?.boundingBox, box.width > 0 {
-            let r = toGlobal(box), d = distance(r)
+            let r = toGlobal(box, region), d = distance(r)
             if best == nil || d < best!.d { best = (i, r, d) }
         }
         i = next
@@ -378,18 +392,39 @@ func recognise(_ image: CGImage, region: CGRect, at p: CGPoint) -> OcrHit? {
         best = (chars[i], r, 0)
     }
     return OcrHit(text: s, offset: s.utf16.distance(from: s.utf16.startIndex, to: best.index.samePosition(in: s.utf16)!),
-                  rect: best.rect, confidence: line.confidence)
+                  rect: best.rect, confidence: line.confidence, line: lineRect)
 }
 
-func readOcr(_ p: CGPoint, own: Set<pid_t>) -> [String: Any]? {
+/// Kept for the CLI (--ocr-image) and tests.
+func recognise(_ image: CGImage, region: CGRect, at p: CGPoint) -> OcrHit? { pick(ocrLines(image, region: region), at: p) }
+
+/// Lines recognised for the current press of the scan key: sliding along the same text reuses them.
+/// Worker thread only. Kept 2 s, so a subtitle that changes while the key is held is read again soon.
+var ocrCache: (gesture: Int64, time: DispatchTime, region: CGRect, lines: [OcrLine])?
+
+func readOcr(_ p: CGPoint, own: Set<pid_t>, gesture: Int64 = -1) -> [String: Any]? {
     if let el = elementAt(p) { var pid: pid_t = 0; AXUIElementGetPid(el, &pid); if own.contains(pid) { return nil } }
-    let shot = capture(around: p, own: own)
-    if case .denied = shot {
-        DispatchQueue.main.async { if !probe.screenRequested { probe.request("screen") } }
-        return ["kind": "unsupported", "source": "Screen", "pid": 0, "reason": "no-screen-permission"]
+    var found: OcrHit?
+    if let cache = ocrCache, cache.gesture == gesture, gesture >= 0,
+       DispatchTime.now().uptimeNanoseconds - cache.time.uptimeNanoseconds < 2_000_000_000,
+       let hit = pick(cache.lines, at: p, reach: 4) {
+        found = hit; debug("ocr: reused lines of this press")
     }
-    switch shot { case .failed: debug("ocr: capture failed"); case .denied: break; case .image(let i, let r): debug("ocr: captured \(i.width)x\(i.height) px for \(Int(r.width))x\(Int(r.height)) pt") }
-    guard case .image(let image, let region) = shot, let hit = recognise(image, region: region, at: p) else { return nil }
+    for size in found == nil ? [stripSize, captureSize] : [] {
+        let shot = capture(around: p, size: size, own: own)
+        if case .denied = shot {
+            DispatchQueue.main.async { if !probe.screenRequested { probe.request("screen") } }
+            return ["kind": "unsupported", "source": "Screen", "pid": 0, "reason": "no-screen-permission"]
+        }
+        guard case .image(let image, let region) = shot else { debug("ocr: capture failed"); return nil }
+        let lines = ocrLines(image, region: region)
+        let hit = pick(lines, at: p)
+        // In the strip, a line that reaches its edge may be cut off (long line, vertical text): read the full area.
+        let cut = hit.map { h in size == stripSize && (h.line.minX - region.minX < 3 || region.maxX - h.line.maxX < 3 || h.line.minY - region.minY < 3 || region.maxY - h.line.maxY < 3) } ?? true
+        debug("ocr: \(Int(region.width))x\(Int(region.height)) pt, \(lines.count) lines, \(hit == nil ? "no hit" : cut ? "cut at edge" : "hit")")
+        if let hit, !cut || size == captureSize { found = hit; ocrCache = (gesture, .now(), region, lines); break }
+    }
+    guard let hit = found else { return nil }
     let el = elementAt(p)
     var pid: pid_t = 0; if let el { AXUIElementGetPid(el, &pid) }
     let name = pid > 0 ? appName(pid) : "Screen"
@@ -444,7 +479,7 @@ func lookup(_ job: Job) -> Any? {
         switch readDirect(job.point, extent: state.extent, own: own) {
         case .text(let hit): return hit
         case .unsupported(let pid):
-            if ocrOn, let hit = readOcr(job.point, own: own) { return hit }
+            if ocrOn, let hit = readOcr(job.point, own: own, gesture: job.gesture) { return hit }
             return ["kind": "unsupported", "source": appName(pid), "pid": pid, "reason": "no-character-provider"]
         case .skip:
             return nil
@@ -452,7 +487,7 @@ func lookup(_ job: Job) -> Any? {
             break
         }
     }
-    return ocrOn ? readOcr(job.point, own: own) : nil
+    return ocrOn ? readOcr(job.point, own: own, gesture: job.gesture) : nil
 }
 
 // MARK: - stdin commands
