@@ -10,6 +10,8 @@ await Application.main(true,async(application)=>{
     options:()=>application.api.optionsGetFull(),
     setOptions:async(o)=>{const clean=await optionsUtil.update(o);await application.api.setAllSettings(clean,'desktop');return clean;},
     dictionaries:()=>application.api.getDictionaryInfo(),
+    // Live counts per dictionary (in the order of names), compared with the stored ones after a browser copy.
+    dictionaryCounts:async(names)=>(await database.getDictionaryCounts(names,false)).counts,
     counts:async()=>{const names=Array.from(db.objectStoreNames);const counts={};for(const name of names){counts[name]=await new Promise((resolve,reject)=>{const q=db.transaction(name).objectStore(name).count();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});}return counts;},
     importChunk:(name,rows,base=0)=>new Promise((resolve,reject)=>{
       const tx=db.transaction(name,'readwrite');const store=tx.objectStore(name);

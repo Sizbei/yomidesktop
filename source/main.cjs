@@ -112,12 +112,14 @@ async function importData(){
   fs.writeFileSync(completedFile,JSON.stringify({date:new Date().toISOString(),counts,dictionaries:(await bridge('dictionaries')).map(d=>d.title)},null,2));
   setStatus({imported:total,total});log('dictionary-import-complete',JSON.stringify(counts));
 }
-// A browser copy is kept only when the copied database works: terms present and every dictionary listed.
+// A browser copy is kept only when the copied database works: terms present, and every dictionary's stored counts
+// equal what its database holds (the check of Yomitan's own settings page).
 async function finishBrowserImport(){
   const counts=await bridge('counts'),dictionaries=await bridge('dictionaries');
-  if(!(counts.terms>0)||!dictionaries.length||counts.dictionaries!==dictionaries.length)throw new Error(`check failed: terms ${counts.terms}, dictionaries ${dictionaries.length} of ${counts.dictionaries}`);
+  const check=browserImports.countsMatch(dictionaries,await bridge('dictionaryCounts',dictionaries.map(d=>d.title)));
+  if(!(counts.terms>0)||!dictionaries.length||!check.ok)throw new Error(`check failed: terms ${counts.terms}, dictionaries ${dictionaries.length}`+(check.ok?'':`, ${check.title} ${check.field} ${check.live} of ${check.stored}`));
   await bridge('normalizeImported');await bridge('notify');
-  const summary={browser:browserImport.browser,profile:browserImport.profile,dictionaries:dictionaries.length};
+  const summary={browser:browserImport.browser,profile:browserImport.profile,dictionaries:dictionaries.length,hasSettings:browserImport.hasSettings!==false};
   browserImports.commit(importRoot,summary);log('browser-import-done',JSON.stringify(summary));
   preferences.cardsVersion=2;savePrefs();  // the browser's Anki settings are kept: no one-time mapping over them
   setStatus({browserImport:{...summary,state:'done'},dictionaries:await bridge('dictionaries')});
@@ -174,6 +176,8 @@ function resumeVideo(){if(!videoPauseAsked||popupOpen||scanKeyHeld||!native?.std
 const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
 // True while a dictionary is deleted or written: the database is locked and lookups would wait for minutes.
 let dbBusy=false;let browserCopying=false;
+// A copy being staged or waiting for the restart (journal): an install now would be lost or copied over.
+const browserCopyPending=()=>browserCopying||fs.existsSync(path.join(importRoot,'pending.json'));
 const LOOKUP_TIMEOUT_MS=10000;
 async function lookup(raw){
   // Every exit that shows nothing must end the session's pending state, or the next press only "closes".
@@ -356,11 +360,13 @@ async function handleCommand(event,name,payload={}){
     }
     case 'install-dictionaries':{
       if(!engineReady)throw new Error(t('err.starting'));
+      if(browserCopyPending())throw new Error(t('err.browserCopy'));
       return installDictionaries(payload.ids);
     }
     // A suggested dictionary whose import was interrupted (listed, but empty): remove it and import it again.
     case 'repair-dictionaries':{
       if(!engineReady)throw new Error(t('err.starting'));
+      if(browserCopyPending())throw new Error(t('err.browserCopy'));
       return installDictionaries(repairableDictionaries(await bridge('dictionaries')).map(d=>d.id));
     }
     case 'install-app':{
@@ -407,7 +413,9 @@ if(!gotLock&&process.argv.includes('--apply-browser-import')){const wait=new Int
 // macOS: a copy of Yomitan from a browser (staged by 'browser-import') replaces the engine's data folders now,
 // before the extension or any storage is opened. No lock (another YomiDesktop runs) or self-test: nothing is touched.
 const importRoot=path.join(data,'browser-import');let browserImport=null;
-if(isMac&&gotLock&&!testMode){try{browserImport=browserImports.applyPending(path.join(data,'profile'),importRoot);if(browserImport)log('browser-import',JSON.stringify(browserImport));}catch(e){log('browser-import-error',errorMessage(e));}}
+// A swap that fails part way is put back (recover); if even that fails, the app must not start on a half-swapped profile.
+if(isMac&&gotLock&&!testMode){try{browserImport=browserImports.recover(path.join(data,'profile'),importRoot);if(browserImport)log('browser-import',JSON.stringify(browserImport));}
+  catch(e){log('browser-import-error',errorMessage(e));dialog.showErrorBox('YomiDesktop',t('bimport.err.recover',{folder:importRoot}));app.exit(1);gotLock=false;}}
 if(!gotLock){app.quit();}
 else{
   app.on('second-instance',()=>mainWindow?.show());
@@ -434,7 +442,7 @@ else{
     try{
       if(browserImport?.state==='verifying'){
         try{await Promise.race([startEngine(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('engine did not start in 60 s')),60000))]);await finishBrowserImport();}
-        catch(e){log('browser-import-error',errorMessage(e));browserImports.markRestore(importRoot,errorMessage(e));relaunch();return;}
+        catch(e){log('browser-import-error',errorMessage(e));browserImports.markRestore(importRoot,errorMessage(e));relaunch(['--apply-browser-import']);return;}
       }else await startEngine();
       if(testMode){await require(process.env.YOMIDESKTOP_INSTALL_SMOKE?'./tests/install-smoke.cjs':process.env.YOMIDESKTOP_SETUP_TEST?'./tests/setup-smoke.cjs':process.env.YOMIDESKTOP_POPUP_BUTTONS?'./tests/popup-buttons.cjs':'./tests/integration.cjs').run({app,engine,popup,popupSession,popupVisible,bridge,lookup,data,root,status,mainWindow});const stale=path.join(data,'self-test-error.txt');if(fs.existsSync(stale))fs.unlinkSync(stale);app.quit();return;}
       if(!isMac){const {VlcBridge}=require('./vlc.cjs');vlcBridge=new VlcBridge({root,data,source:__dirname,createWindow:(opts)=>{const w=new BrowserWindow(windowOptions(opts));safeWeb(w);return w;},attachOwner:(w,target)=>new Promise(resolve=>{if(!native?.stdin?.writable){resolve(false);return;}const hwnd=Number(w.getNativeWindowHandle().readBigUInt64LE(0)),key=String(hwnd);ownerRequests.set(key,resolve);sendOwnPids();native.stdin.write(JSON.stringify({ownerWindow:hwnd,owner:target.hwnd})+'\n');setTimeout(()=>{if(ownerRequests.delete(key))resolve(false);},1500);}),setStatus,lookup,hidePopup,screen,dialog,log});await vlcBridge.start();}

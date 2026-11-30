@@ -17,11 +17,13 @@ const DATA_DIRS=[
 ];
 
 const isDir=p=>{try{return fs.statSync(p).isDirectory();}catch{return false;}};
+// The browser may delete files while they are counted: a file or folder that vanished counts as 0 bytes.
+const unlessGone=(read,e)=>{try{return read();}catch(err){if(err.code==='ENOENT')return e;throw err;}};
 function folderBytes(dir){
   let total=0;
-  for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
+  for(const entry of unlessGone(()=>fs.readdirSync(dir,{withFileTypes:true}),[])){
     const full=path.join(dir,entry.name);
-    if(entry.isDirectory())total+=folderBytes(full);else if(entry.isFile())total+=fs.statSync(full).size;
+    if(entry.isDirectory())total+=folderBytes(full);else if(entry.isFile())total+=unlessGone(()=>fs.statSync(full).size,0);
   }
   return total;
 }
@@ -39,14 +41,30 @@ function findYomitanProfiles(appSupport){
     for(const profile of profiles){
       const dir=path.join(browserDir,profile);const db=path.join(dir,DATA_DIRS[0]);
       if(!isDir(db))continue;
-      found.push({id:`${rel}/${profile}`,browser,profile:String(names[profile]?.name||profile),path:dir,
-        bytes:folderBytes(db),hasSettings:isDir(path.join(dir,DATA_DIRS[2]))});
+      try{found.push({id:`${rel}/${profile}`,browser,profile:String(names[profile]?.name||profile),path:dir,
+        bytes:folderBytes(db),hasSettings:isDir(path.join(dir,DATA_DIRS[2]))});}catch{}  // one unreadable profile does not hide the others
     }
   }
   return found;
 }
 
-module.exports={YOMITAN_ID,DATA_DIRS,findYomitanProfiles};
+/** The copied database is checked the way Yomitan's own dictionary-controller.js checks integrity: for each
+ *  dictionary that imported fully, has a unique title and stored counts, every stored total must equal the live count.
+ *  @param {{title:string,importSuccess?:boolean,counts?:object}[]} info  @param {object[]} live counts, in the order of info */
+const COUNT_FIELDS=['terms','termMeta','kanji','kanjiMeta','tagMeta','media'];
+function countsMatch(info,live){
+  const titles=info.map(d=>d.title);
+  for(const [i,d] of info.entries()){
+    if(d.importSuccess===false||!d.counts||titles.indexOf(d.title)!==titles.lastIndexOf(d.title))continue;
+    for(const field of COUNT_FIELDS){
+      const stored=d.counts[field]?.total;
+      if(typeof stored==='number'&&live[i]?.[field]!==stored)return {ok:false,title:d.title,field,stored,live:live[i]?.[field]};
+    }
+  }
+  return {ok:true};
+}
+
+module.exports={YOMITAN_ID,DATA_DIRS,findYomitanProfiles,countsMatch};
 
 // ---- Copy: stage while the app runs, apply at the next start (before anything opens the database) ----
 // Journal steps in <importRoot>/pending.json: 0 staged, 1 current data moved to backup.new, 2 staged data moved in,
@@ -130,35 +148,45 @@ function applyPending(profileDir,importRoot,hooks={}){
   // Every move and delete reports to hooks.op, so tests can stop the process at each single operation.
   const mv=(a,b)=>{move(a,b);hooks.op?.('move');},del=p=>{if(exists(p)){rm(p);hooks.op?.('rm');}};
   let journal=readJson(journalFile);
-  if(!journal&&exists(journalFile))journal={step:'restore',reason:'unreadable journal'};
-  if(!journal&&exists(backupNew))journal={step:'restore',reason:'data set aside without a journal'};
+  if(!journal&&exists(journalFile))journal={step:'restore',useBackup:false,reason:'unreadable journal'};
+  if(!journal&&exists(backupNew))journal={step:'restore',useBackup:false,reason:'data set aside without a journal'};
   if(!journal){rm(staging);return null;}  // only a copy of browser data can be left over: safe to delete
   // Reaching an earlier start's check again means that start failed or hung before it could finish: put data back.
   if(journal.step===3)journal={...journal,step:'restore',reason:'previous start did not finish the check'};
   const save=step=>{journal.step=step;writeJson(journalFile,journal);hooks.after?.(step);};
   const had=Array.isArray(journal.had)?journal.had:null;  // folders YomiDesktop had before the copy (null: unknown)
   if(journal.step==='restore'){
-    // Decided per folder from what is on disk, so a restore interrupted at any operation resumes:
+    // Whether `backup` holds this copy's backup is decided once, before any move, and kept in the journal so an
+    // interrupted restore resumes with the same answer. It does only when this copy set data aside (setAside, written
+    // after backup.new exists) and the swap made backup.new into backup. A journal from the old code (neither setAside
+    // nor failedStep) was always past step 0: there a missing backup.new alone means the swap was done. A journal that
+    // failed at step 0 without setAside never set anything aside.
+    if(typeof journal.useBackup!=='boolean'){
+      journal.useBackup=!exists(backupNew)&&(Boolean(journal.setAside)||journal.failedStep!==0);
+      writeJson(journalFile,journal);hooks.op?.('write');
+    }
+    // Then per folder from what is on disk, so a restore interrupted at any operation resumes:
     // - in backup.new: the original was set aside and the profile holds a copied folder (or nothing);
     // - still in staging: never moved in, the profile still holds the original;
-    // - backup.new still exists (swap not done): backup is an older copy's backup and must not be used;
-    // - otherwise backup holds the original. A folder found nowhere was either restored already (had) or never
-    //   existed (not had: the copied one goes). With `had` unknown nothing is deleted without a replacement.
-    const swapped=!exists(backupNew);
+    // - with useBackup, backup holds the original. A folder found nowhere was either restored already or kept (had)
+    //   or never existed (not had: the copied one goes). With `had` unknown nothing is deleted without a replacement.
     for(const d of DATA_DIRS){
       if(exists(path.join(backupNew,d))){del(path.join(profileDir,d));mv(path.join(backupNew,d),path.join(profileDir,d));}
       else if(exists(path.join(staging,d)))continue;
-      else if(swapped&&exists(path.join(backup,d))){del(path.join(profileDir,d));mv(path.join(backup,d),path.join(profileDir,d));}
+      else if(journal.useBackup&&exists(path.join(backup,d))){del(path.join(profileDir,d));mv(path.join(backup,d),path.join(profileDir,d));}
       else if(had&&!had.includes(d))del(path.join(profileDir,d));
     }
     rm(staging);rm(backupNew);fs.rmSync(journalFile,{force:true});
     return {state:'restored',browser:journal.browser,profile:journal.profile,reason:journal.reason};
   }
   if(journal.step===0){
-    // Record what YomiDesktop has before touching anything; backup.new always exists from here until the swap.
-    if(!had){journal.had=DATA_DIRS.filter(d=>exists(path.join(profileDir,d)));writeJson(journalFile,journal);}
-    fs.mkdirSync(backupNew,{recursive:true});
-    for(const d of DATA_DIRS)if(exists(path.join(profileDir,d))&&!exists(path.join(backupNew,d)))mv(path.join(profileDir,d),path.join(backupNew,d));
+    // backup.new first, then the journal records setAside and what YomiDesktop has, before any move; backup.new
+    // always exists from here until the swap. Only folders the copy replaces are set aside (the IndexedDB blob
+    // folder belongs to the database, so it goes with it): a profile without settings keeps YomiDesktop's settings.
+    hooks.op?.('mkdir');fs.mkdirSync(backupNew,{recursive:true});  // reported before: tests fail the mkdir itself
+    if(!journal.setAside){journal.had=had||DATA_DIRS.filter(d=>exists(path.join(profileDir,d)));journal.setAside=true;writeJson(journalFile,journal);hooks.op?.('write');}
+    const replaced=d=>exists(path.join(staging,d))||(d===DATA_DIRS[1]&&exists(path.join(staging,DATA_DIRS[0])));
+    for(const d of DATA_DIRS)if(replaced(d)&&exists(path.join(profileDir,d))&&!exists(path.join(backupNew,d)))mv(path.join(profileDir,d),path.join(backupNew,d));
     save(1);
   }
   if(journal.step===1){
@@ -177,10 +205,16 @@ function commit(importRoot,summary){
   writeJson(path.join(importRoot,'last.json'),{...summary,appliedAt:new Date().toISOString()});
   fs.rmSync(path.join(importRoot,'pending.json'),{force:true});
 }
-/** Verification failed: the next start puts the backup back. */
+/** Verification failed: the next start puts the backup back. Keeps every journal field; failedStep is the step replaced. */
 function markRestore(importRoot,reason){
   const file=path.join(importRoot,'pending.json');const journal=readJson(file);if(!journal)return;
-  writeJson(file,{...journal,step:'restore',reason:String(reason).slice(0,200)});
+  writeJson(file,{...journal,step:'restore',failedStep:journal.step==='restore'?journal.failedStep:journal.step,reason:String(reason).slice(0,200)});
+}
+/** applyPending, and when it fails part way: mark the journal for restore and run it once more, which puts
+ *  YomiDesktop's data back. Throws when that fails too (the caller must not start on the profile). */
+function recover(profileDir,importRoot,hooks={}){
+  try{return applyPending(profileDir,importRoot,hooks);}
+  catch(e){markRestore(importRoot,'apply failed: '+(e?.message||e));return applyPending(profileDir,importRoot,hooks);}
 }
 
-Object.assign(module.exports,{browserRunning,stage,applyPending,commit,markRestore});
+Object.assign(module.exports,{browserRunning,stage,applyPending,commit,markRestore,recover});

@@ -13,7 +13,7 @@ window.BrowserImport={
     if(!list.length&&!['done','restored'].includes(s.state)){box.hidden=true;return;}
     const parts=[];
     if(s.state==='done'){
-      parts.push(el('p',{className:'good',textContent:t('bimport.done',{browser:s.browser,profile:s.profile,n:s.dictionaries})}));
+      parts.push(el('p',{className:'good',textContent:t(s.hasSettings===false?'bimport.doneNoSettings':'bimport.done',{browser:s.browser,profile:s.profile,n:s.dictionaries})}));
     }else if(s.state==='restored'){
       parts.push(el('p',{className:'bad',textContent:t('bimport.restored',{browser:s.browser,profile:s.profile})}));
     }else if(s.state==='copying'||s.state==='restarting'){

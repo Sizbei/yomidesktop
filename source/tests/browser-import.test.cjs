@@ -143,3 +143,80 @@ test('staging is refused while data set aside is waiting to be put back',async()
   const w=world();fs.mkdirSync(path.join(w.importRoot,'backup.new',DATA_DIRS[0]),{recursive:true});
   await assert.rejects(stage(w.candidate,w.importRoot),{code:'pending'});
 });
+
+// ---- Plan 5 (A1-A4, A7) ----
+const {recover,countsMatch}=require('../browser-import.cjs');
+// An older copy's backup in <importRoot>/backup that must never come back into the profile.
+async function olderWorld(noSettings){
+  const w=world();
+  if(noSettings){fs.rmSync(path.join(w.candidate.path,DATA_DIRS[2]),{recursive:true});w.candidate.hasSettings=false;}
+  await stage(w.candidate,w.importRoot);
+  for(const d of [DATA_DIRS[0],DATA_DIRS[2]]){const f=path.join(w.importRoot,'backup',d,'data.ldb');fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,'older '+d);}
+  return w;
+}
+// backup: still the older one, this copy's (swap done), or gone (the swap deletes the older one first).
+const backupOk=w=>['older '+DATA_DIRS[0],'mine '+DATA_DIRS[0],null].includes(w.read(`app/browser-import/backup/${DATA_DIRS[0]}/data.ldb`));
+const ended=w=>!fs.existsSync(path.join(w.importRoot,'pending.json'));
+test('A1: a failed swap at any operation is put back by recover, the older backup unused',async()=>{
+  for(const noSettings of [false,true]){
+  const w0=await olderWorld(noSettings);const total=countOps(h=>applyPending(w0.profile,w0.importRoot,h));
+  for(let k=1;k<=total;k++){
+    const w=await olderWorld(noSettings);let n=0;
+    const r=recover(w.profile,w.importRoot,{op:()=>{if(++n===k)throw new Error('crash at op '+k);}});
+    assert.equal(r.state,'restored','op '+k);assert(isMine(w),'op '+k);assert(backupOk(w),'op '+k);assert(ended(w),'op '+k);
+  }
+  }
+});
+test('A2: a crash at backup.new or at the setAside write never brings back an older backup',async()=>{
+  for(const [at,noSettings] of [['mkdir',false],['write',false],['mkdir',true],['write',true]]){
+    const w=await olderWorld(noSettings);let thrown=false;
+    const r=recover(w.profile,w.importRoot,{op:kind=>{if(kind===at&&!thrown){thrown=true;throw new Error('crash at '+at);}}});
+    assert.equal(r.state,'restored',at);assert(isMine(w),at);assert.equal(w.read(`app/browser-import/backup/${DATA_DIRS[0]}/data.ldb`),'older '+DATA_DIRS[0],at);assert(ended(w),at);
+  }
+});
+test('A2: a restore interrupted at any operation resumes with the same decision',async()=>{
+  for(const noSettings of [false,true]){
+  const w0=await olderWorld(noSettings);const forward=countOps(h=>applyPending(w0.profile,w0.importRoot,h));
+  for(let j=1;j<=forward;j++){
+    const wc=await olderWorld(noSettings);let c=0;recover(wc.profile,wc.importRoot,{op:()=>{if(++c===j)throw new Error('crash');}});const restoreOps=c-j;
+    for(let k=1;k<=restoreOps;k++){
+      const w=await olderWorld(noSettings);let n=0;
+      assert.throws(()=>recover(w.profile,w.importRoot,{op:()=>{n++;if(n===j||n===j+k)throw new Error('crash');}}));
+      assert.equal(recover(w.profile,w.importRoot).state,'restored',`ops ${j}/${k}`);
+      assert(isMine(w),`ops ${j}/${k}`);assert(backupOk(w),`ops ${j}/${k}`);assert(ended(w),`ops ${j}/${k}`);
+    }
+  }
+  }
+});
+test('A2: a journal from the old code (no setAside, no failedStep) after the swap restores from backup',async()=>{
+  const w=await olderWorld();assert.equal(applyPending(w.profile,w.importRoot).state,'verifying');
+  const file=path.join(w.importRoot,'pending.json');const {setAside,...old}=JSON.parse(fs.readFileSync(file,'utf8'));
+  fs.writeFileSync(file,JSON.stringify({...old,step:'restore'}));
+  assert.equal(applyPending(w.profile,w.importRoot).state,'restored');assert(isMine(w));assert(ended(w));
+});
+test('A3: a browser profile without settings keeps YomiDesktop settings, also after a restore',async()=>{
+  for(const fail of [false,true]){
+    const w=world();fs.rmSync(path.join(w.candidate.path,DATA_DIRS[2]),{recursive:true});w.candidate.hasSettings=false;
+    await stage(w.candidate,w.importRoot);assert.equal(applyPending(w.profile,w.importRoot).state,'verifying');
+    assert.equal(w.read(`app/profile/${DATA_DIRS[0]}/data.ldb`),'browser '+DATA_DIRS[0]);
+    assert.equal(w.read(`app/profile/${DATA_DIRS[2]}/data.ldb`),'mine '+DATA_DIRS[2]);
+    if(fail){markRestore(w.importRoot,'test');assert.equal(applyPending(w.profile,w.importRoot).state,'restored');assert(isMine(w));}
+  }
+});
+test('A4: countsMatch compares stored and live counts the way Yomitan does',()=>{
+  const dict=(title,counts,extra={})=>({title,counts,...extra});
+  const c=(terms,media)=>({terms:{total:terms},media:{total:media}});
+  const live=(terms,media)=>({terms,termMeta:0,kanji:0,kanjiMeta:0,tagMeta:0,media});
+  assert.equal(countsMatch([dict('A',c(10,2))],[live(10,2)]).ok,true);
+  const bad=countsMatch([dict('A',c(10,2)),dict('B',c(5,0))],[live(10,2),live(4,0)]);
+  assert.deepEqual(bad,{ok:false,title:'B',field:'terms',stored:5,live:4});
+  assert.equal(countsMatch([dict('A',{terms:{total:3}})],[live(3,99)]).ok,true);  // media not stored: skipped
+  assert.equal(countsMatch([dict('A',c(3,0),{importSuccess:false})],[live(0,0)]).ok,true);
+  assert.equal(countsMatch([dict('A',c(3,0)),dict('A',c(3,0))],[live(6,0),live(6,0)]).ok,true);  // duplicate title
+  assert.equal(countsMatch([dict('A',undefined)],[live(0,0)]).ok,true);
+});
+test('A7: a profile that cannot be read is skipped, the others are still listed',{skip:process.getuid?.()===0},()=>{
+  const root=tree();const db=path.join(root,'BraveSoftware/Brave-Browser/Default',`IndexedDB/chrome-extension_${YOMITAN_ID}_0.indexeddb.leveldb`);
+  fs.chmodSync(db,0o000);
+  try{assert.deepEqual(findYomitanProfiles(root).map(f=>f.browser),['Google Chrome']);}finally{fs.chmodSync(db,0o755);}
+});
