@@ -1,6 +1,9 @@
 #!/bin/sh
 # Packages YomiDesktop.app for macOS (universal reader, Electron for this Mac's arch) into ../dist/
 set -eu
+# Signing identity: a stable one keeps macOS permission grants across rebuilds (see docs/macos/BUILD-mac.md).
+id=${YOMI_SIGN_ID:-YomiDesktop Local}
+security find-identity -p codesigning | grep -q "\"$id\"" || id=-
 cd "$(dirname "$0")/../.."
 sh native/mac/build.sh
 arch=$(uname -m); [ "$arch" = "x86_64" ] && arch=x64
@@ -11,8 +14,10 @@ npx @electron/packager . YomiDesktop \
   --ignore='^/tests($|/)' --ignore='^/installer($|/)' --ignore='^/vlc-plugin($|/)' --ignore='\.(cs|cpp|ps1|py|exe|ico)$' \
   --extend-info=native/mac/Info.extra.plist
 app="../dist/YomiDesktop-darwin-$arch/YomiDesktop.app"
-# Inside-out ad-hoc signature: the reader first, then the app.
-codesign --force -s - "$app/Contents/Resources/app/native/TextProbe-mac"
-codesign --force -s - "$app"
+# Inside-out signature: the reader first, then the app.
+codesign --force -s "$id" "$app/Contents/Resources/app/native/TextProbe-mac"
+codesign --force -s "$id" "$app"
 echo "packaged $app"
-echo "After a rebuild macOS may keep a stale grant: tccutil reset Accessibility io.github.yomidesktop.mac"
+echo "signed with: $id"
+[ "$id" = "-" ] && echo "Ad-hoc signature: macOS forgets the permissions after each rebuild (see docs/macos/BUILD-mac.md)."
+exit 0
