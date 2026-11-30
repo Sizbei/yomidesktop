@@ -461,7 +461,10 @@ func readCommands() {
             if let e = d["enabled"] as? Bool { state.enabled = e }
             if let x = d["extent"] as? Int, x > 0 { state.extent = min(x, 400) }
             if let o = d["ocr"] as? Bool { state.ocr = o }
-            if let k = d["scanKey"] as? Int, k >= 0x04, k <= 0xFE, k != 0x07, k != 0x1B { state.scanKey = k }
+            if let k = d["scanKey"] as? Int, k >= 0x04, k <= 0xFE, k != 0x07, k != 0x1B {
+                if k != state.scanKey { debug("key: scan key vk \(String(k, radix: 16)) -> \(scanKey(k))") }
+                state.scanKey = k
+            }
             if let o = d["ocrPoint"] as? [String: Any], let x = o["x"] as? Double, let y = o["y"] as? Double {
                 worker.submit(Job(point: CGPoint(x: x, y: y), sequence: (o["sequence"] as? Int64) ?? 0,
                                   gesture: (o["gesture"] as? Int64) ?? 0, ocrOnly: true))
@@ -635,6 +638,7 @@ final class Probe {
             lastScan = p
         }
         if !now && held { send(["kind": "shift-up", "gesture": gesture]) }
+        if now != held { debug("key: \(now ? "down" : "up") \(scanKey(state.scanKey))") }
         held = now
     }
 }

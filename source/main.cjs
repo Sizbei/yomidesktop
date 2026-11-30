@@ -46,7 +46,7 @@ function safeWeb(w){
   w.webContents.setWindowOpenHandler(({url})=>{if(url.startsWith(`chrome-extension://${extensionId}/`)){openEnginePage(url);return {action:'deny'};}if(/^https?:\/\//.test(url))shell.openExternal(url);return {action:'deny'};});
   w.webContents.on('will-navigate',(event,url)=>{if(url.startsWith('file:')&&!/\.html([?#]|$)/i.test(url)){event.preventDefault();return;}// a dropped file must not replace the page or open a "Save as" box
   if(!url.startsWith('file:')&&!url.startsWith(`chrome-extension://${extensionId}/`)){event.preventDefault();if(/^https?:\/\//.test(url))shell.openExternal(url);}});
-  w.webContents.on('render-process-gone',(_event,details)=>{log('renderer-gone',details.reason);if(!shuttingDown){setStatus(phase('phase.restart'));w.webContents.reload();}});
+  w.webContents.on('render-process-gone',(_event,details)=>{log('renderer-gone',details.reason);dbBusy=false;if(!shuttingDown){setStatus(phase('phase.restart'));w.webContents.reload();}});
 }
 function windowOptions(extra={}){return {show:false,icon:path.join(__dirname,'extension','images','icon128.png'),backgroundColor:'#1d2027',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,spellcheck:false,backgroundThrottling:false},...extra};}
 function showPage(page){const [width,height]=page==='setup.html'?[680,730]:[460,830];const b=mainWindow.getBounds();mainWindow.setMinimumSize(page==='setup.html'?540:400,480);if(b.width!==width||b.height!==height)mainWindow.setBounds({x:b.x+Math.round((b.width-width)/2),y:b.y,width,height});mainWindow.loadFile(path.join(__dirname,'ui',page));}
@@ -147,20 +147,30 @@ const popupVisible=()=>Boolean(popupOpen&&popup&&!popup.isDestroyed());
 function parkPopup(){if(isMac){popup.hide();return;}const b=popup.getBounds();popup.setBounds({x:-32000,y:-32000,width:b.width,height:b.height});}
 function hidePopup(){popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&popupOpen){popupOpen=false;parkPopup();}vlcBridge?.release();}
 const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
+// True while a dictionary is deleted or written: the database is locked and lookups would wait for minutes.
+let dbBusy=false;
+const LOOKUP_TIMEOUT_MS=10000;
 async function lookup(raw){
-  if(!engineReady||!preferences.enabled||!popupReady){debugLog('lookup-skip',`engine ${engineReady} enabled ${preferences.enabled} popup ${popupReady}`);return;}
+  // Every exit that shows nothing must end the session's pending state, or the next press only "closes".
+  if(!engineReady||!preferences.enabled||!popupReady){debugLog('lookup-skip',`engine ${engineReady} enabled ${preferences.enabled} popup ${popupReady}`);popupSession.empty();return;}
   if(!popupSession.accepts({gesture:raw.nativeGesture,sequence:raw.nativeSequence})){debugLog('lookup-skip','stale gesture/sequence');return;}
-  const source=validateSource(raw,scanLength);if(!source){debugLog('lookup-skip','invalid source');return;}
+  const source=validateSource(raw,scanLength);if(!source){debugLog('lookup-skip','invalid source');popupSession.empty();return;}
+  if(dbBusy){debugLog('lookup-skip','dictionaries installing');popupSession.empty();if(status.phaseKey!=='phase.installing')setStatus(phase('phase.installing'));return;}
   lastSourcePid=source.pid||0;lastSourceWindow=source.hwnd||0;
   const key=source.source+'\0'+source.text+'\0'+source.offset;
   const pointer=toDip({x:source.x,y:source.y});
   const anchor=source.rect?toDipRect({x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...pointer,width:1,height:1};
-  if(key===lastQueryKey){if(popupVisible()){popupSession.begin(pointer,anchor,source.nativeGesture!==undefined);popupSession.shown(anchor);popup.moveTop();}return;}
+  if(key===lastQueryKey){if(popupVisible()){popupSession.begin(pointer,anchor,source.nativeGesture!==undefined);popupSession.shown(anchor);popup.moveTop();}else debugLog('lookup-skip','same text, lookup in flight');return;}
   popupSession.begin(pointer,anchor,source.nativeGesture!==undefined);
   const id=++requestId;lastQueryKey=key;const started=Date.now();
   try{
-    const result=await popup.webContents.executeJavaScript(`window.yomiDesktop.lookup(${JSON.stringify(source)})`);
-    if(id!==requestId||result.stale)return;
+    // A lookup that never answers (database locked by an import from the options page, a stuck renderer) gives up
+    // instead of leaving the press pending; hidePopup() in the catch also drops its late answer (requestId++).
+    let timer;const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('lookup-timeout')),LOOKUP_TIMEOUT_MS);});
+    const result=await Promise.race([popup.webContents.executeJavaScript(`window.yomiDesktop.lookup(${JSON.stringify(source)})`),timeout]).finally(()=>clearTimeout(timer));
+    if(id!==requestId||result.stale){if(id===requestId){lastQueryKey='';popupSession.empty();}debugLog('lookup-stale',String(id===requestId));return;}
+    // The answer to an earlier press arriving after a newer press: drop it (it would flash at the old word).
+    if(source.nativeGesture!==undefined&&source.nativeGesture!==popupSession.gesture){lastQueryKey='';popupSession.empty();debugLog('lookup-stale','older press');return;}
     if(!result.count){debugLog('lookup-empty',`${source.provider} ${result.count}`);hidePopup();return;}
     const p=toDip({x:source.x,y:source.y});
     const a=source.rect?toDipRect({x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...p,width:1,height:1};
@@ -185,7 +195,8 @@ function startNative(){
       case 'ready':popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();break;
       case 'shortcut-hook':log('shortcut-hook',event.ok?'ready':'polling-fallback');break;
       case 'ocr-ready':status.ocrAvailable=Boolean(event.available);setStatus({ocr:ocrText()});log('ocr-ready',event.available?'ja':'unavailable');break;
-      case 'shift-down':popupSession.shiftDown(event.gesture);break;
+      case 'shift-down':popupSession.shiftDown(event.gesture);debugLog('key-down',`gesture ${event.gesture} closes ${popupSession.suppressed===event.gesture}`);break;
+      case 'shift-up':debugLog('key-up',`gesture ${event.gesture}`);break;
       case 'pointer-move':popupSession.pointer(toDip({x:event.x,y:event.y}));break;
       case 'owner-attached':{const key=String(event.window),resolve=ownerRequests.get(key);if(resolve){ownerRequests.delete(key);resolve(event.ok);}break;}
       case 'cursor':{
@@ -223,7 +234,7 @@ function startNative(){
 // dictionary running together both write it (it then shows twice), so a request made while one runs gets its result.
 let installing=null;
 function installDictionaries(ids){
-  if(!installing)installing=runInstall(ids).finally(()=>{installing=null;});
+  if(!installing)installing=runInstall(ids).finally(()=>{installing=null;dbBusy=false;});
   return installing;
 }
 async function runInstall(ids){
@@ -233,11 +244,13 @@ async function runInstall(ids){
     try{
       // An interrupted earlier import leaves an empty dictionary behind: remove it, then import again.
       const brokenTitles=new Set(emptyDictionaries(await bridge('dictionaries')).map(x=>String(x.title||'')).filter(title=>d.match.test(title)));
-      for(const title of brokenTitles){await bridge('deleteDictionary',title);log('setup-dictionary-repair',title);}
-      if(!installedIds(await bridge('dictionaries')).includes(d.id))await bridge('importUrl',d.url);results.push({id:d.id,ok:true});log('setup-dictionary',d.title);}
+      for(const title of brokenTitles){dbBusy=true;try{await bridge('deleteDictionary',title);}finally{dbBusy=false;}log('setup-dictionary-repair',title);}
+      if(!installedIds(await bridge('dictionaries')).includes(d.id)){try{await bridge('importUrl',d.url);}finally{dbBusy=false;}}results.push({id:d.id,ok:true});log('setup-dictionary',d.title);}
     catch(e){results.push({id:d.id,ok:false,message:errorMessage(e)});log('setup-dictionary-error',d.title+' '+errorMessage(e));}
   }
-  setStatus({setupProgress:null,dictionaries:await bridge('dictionaries'),dictionariesLoaded:true});return results;
+  try{setStatus({setupProgress:null,dictionaries:await bridge('dictionaries'),dictionariesLoaded:true});}
+  finally{if(status.phaseKey==='phase.installing')setStatus(readyPhase());}
+  return results;
 }
 async function handleCommand(event,name,payload={}){
   if(!trustedWindow(event))throw new Error(t('err.unauthorized'));
@@ -249,7 +262,10 @@ async function handleCommand(event,name,payload={}){
       popupSize={width:Math.max(300,Math.round(p.general.popupWidth*p.general.popupScalingFactor)),height:Math.max(200,Math.round(p.general.popupHeight*p.general.popupScalingFactor))};
       sendOwnPids();setStatus({dictionaries:await bridge('dictionaries')});return true;
     }
-    case 'import-progress':{if(event.sender!==engine?.webContents||!status.setupProgress)return false;setStatus({setupProgress:{...status.setupProgress,part:Math.max(0,Math.min(1,Number(payload.part)||0))}});return true;}
+    case 'import-progress':{if(event.sender!==engine?.webContents||!status.setupProgress)return false;
+      // From 0.15 on the download is done and the import writes to the database (bridge.js importUrl).
+      if(Number(payload.part)>=0.15)dbBusy=true;
+      setStatus({setupProgress:{...status.setupProgress,part:Math.max(0,Math.min(1,Number(payload.part)||0))}});return true;}
     case 'status':return {...status,ocr:ocrText(),scanKeyLabel:scanKey().label,preferences:{...preferences,ankiKey:undefined},version:app.getVersion()};
     case 'toggle':toggleEnabled(payload.enabled);return status;
     case 'ocr-toggle':preferences.ocrEnabled=Boolean(payload.enabled);savePrefs();sendOwnPids();setStatus({ocr:ocrText()});return true;
@@ -347,6 +363,7 @@ else{
     if(verb==='dicts')Promise.all([bridge('dictionaries'),bridge('options')]).then(([info,o])=>{const p=o.profiles[o.profileCurrent].options;debugLog('debug-dicts',JSON.stringify({installed:info.map(d=>({title:d.title,counts:d.counts?.terms?.total})),profile:p.dictionaries.map(d=>({name:d.name,enabled:d.enabled}))}));}).catch(e=>debugLog('debug-dicts',errorMessage(e)));
     if(verb==='probe')native?.stdin?.write(JSON.stringify({debugProbe:{pid:Number(x),text:y}})+'\n');
     if(verb==='counts')bridge('counts').then(c=>debugLog('debug-counts',JSON.stringify(c))).catch(e=>debugLog('debug-counts',errorMessage(e)));
+    if(verb==='terms')bridge('terms',x||'').then(r=>debugLog('debug-terms',JSON.stringify((r?.dictionaryEntries||[]).slice(0,4).map(e=>[e.headwords?.[0]?.term,e.dictionaryEntries?.length??e.definitions?.length]))+' len '+r?.originalTextLength)).catch(e=>debugLog('debug-terms',errorMessage(e)));
     if(verb==='hide')hidePopup();else if(verb==='scan')native?.stdin?.write(JSON.stringify({debugScan:{x:Number(x),y:Number(y)}})+'\n');});
   ipcMain.handle('desktop:command',handleCommand);
   ipcMain.on('desktop:close-popup',e=>{if(popup?.webContents===e.sender)hidePopup();});

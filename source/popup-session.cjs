@@ -14,7 +14,9 @@ class PopupSession {
   newReader(){this.reset();this.gesture=0;this.suppressed=null;this.latestSequence=0;this.dismissedThrough=0;}
   shiftDown(gesture){
     this.gesture=gesture;
-    this.suppressed=this.active||this.visible()?gesture:null;
+    // A press closes only a popup the user can see. A lookup still pending (or one that found nothing) must not
+    // swallow the press: it starts a new lookup, and results of the older press are rejected by `accepts`.
+    this.suppressed=this.visible()?gesture:null;
     if(this.suppressed!==null)this.close();
   }
   noteScan(sequence){if(Number.isInteger(sequence))this.latestSequence=Math.max(this.latestSequence,sequence);}

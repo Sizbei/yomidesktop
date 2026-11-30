@@ -5,7 +5,7 @@ let current=0,info=null,busy=false,ankiConnected=false;
 const isMac=/Macintosh/.test(navigator.userAgent);
 const keyLabel={shift:'Shift',ctrl:isMac?'Control':'Ctrl',alt:isMac?'Option':'Alt'};
 // macOS names the keys Control and Option.
-for(const input of document.querySelectorAll('input[name="key"]')){const kbd=input.parentElement.querySelector('kbd');if(kbd&&keyLabel[input.value])kbd.textContent=keyLabel[input.value];}
+for(const input of document.querySelectorAll('input[name="key"]')){const kbd=input.parentElement.querySelector('kbd');if(kbd&&keyLabel[input.value])kbd.textContent=keyLabel[input.value];if(isMac&&input.value==='ctrl'){const note=input.parentElement.querySelector('span');if(note){note.dataset.i18n='setup.ctrlMacNote';}}}
 let t=I18N.translator('en'),language='en';
 function setLanguage(next){
   language=I18N.strings[next]?next:'en';t=I18N.translator(language);document.documentElement.lang=language;document.title=t('setup.title');
