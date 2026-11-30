@@ -19,6 +19,9 @@ func send(_ object: [String: Any]) {
     }
 }
 
+/// Diagnostics on stderr (main.cjs shows them only with YOMIDESKTOP_DEBUG=1). Never includes recognised text.
+func debug(_ message: String) { FileHandle.standardError.write(Data((message + "\n").utf8)) }
+
 // MARK: - Shared state (touched from main thread, stdin thread and worker)
 
 final class State {
@@ -104,8 +107,11 @@ enum Direct { case text([String: Any]), unsupported(pid_t), none, skip }
 
 func elementAt(_ p: CGPoint) -> AXUIElement? {
     var el: AXUIElement?
-    return AXUIElementCopyElementAtPosition(systemWide, Float(p.x), Float(p.y), &el) == .success ? el : nil
+    let err = AXUIElementCopyElementAtPosition(systemWide, Float(p.x), Float(p.y), &el)
+    if err != .success { debug("ax: element at \(Int(p.x)),\(Int(p.y)) failed \(err.rawValue)") }
+    return err == .success ? el : nil
 }
+func role(_ e: AXUIElement) -> String { [(attr(e, kAXRoleAttribute) as? String) ?? "?", (attr(e, kAXSubroleAttribute) as? String) ?? ""].joined(separator: "/") }
 
 func readDirect(_ p: CGPoint, extent: Int, own: Set<pid_t>) -> Direct {
     guard var el = elementAt(p) else { return .none }
@@ -126,19 +132,25 @@ func readDirect(_ p: CGPoint, extent: Int, own: Set<pid_t>) -> Direct {
     let pos = AXValueCreate(.cgPoint, &point)!
     // Web content (WebKit, Chromium): text markers span text nodes, so ruby and inline markup keep the sentence.
     if let hit = markerText(el, pos: pos, point: p, extent: extent, pid: pid) { return .text(hit) }
+    debug("ax: pid \(pid) \(appName(pid)) role \(role(el)) no text marker")
     var current: AXUIElement? = el
     for _ in 0..<5 {
         guard let e = current else { break }
         if let hit = textAt(e, pos: pos, point: p, extent: extent, pid: pid) { return .text(hit) }
         current = attr(e, kAXParentAttribute).map { $0 as! AXUIElement }
     }
+    debug("ax: no range-based text up the parents")
     return .unsupported(pid)
 }
 
 func markerText(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid: pid_t) -> [String: Any]? {
-    guard let marker = paramAttr(e, "AXTextMarkerForPosition", pos) else { return nil }
+    guard var marker = paramAttr(e, "AXTextMarkerForPosition", pos) else { return nil }
     func step(_ m: CFTypeRef, _ name: String) -> CFTypeRef? { paramAttr(e, name, m) }
     func range(_ a: CFTypeRef, _ b: CFTypeRef) -> CFTypeRef? { paramAttr(e, "AXTextMarkerRangeForUnorderedTextMarkers", [a, b] as CFArray) }
+    func box(_ a: CFTypeRef, _ b: CFTypeRef) -> CGRect? { axRect(range(a, b).flatMap { paramAttr(e, "AXBoundsForTextMarkerRange", $0) }).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } }
+    // Same caret-versus-character correction as for ranges.
+    if let next = step(marker, "AXNextTextMarkerForTextMarker"), let here = box(marker, next), !here.contains(point),
+       let prev = step(marker, "AXPreviousTextMarkerForTextMarker"), let before = box(prev, marker), before.contains(point) { marker = prev }
     func string(_ r: CFTypeRef?) -> String? { r.flatMap { paramAttr(e, "AXStringForTextMarkerRange", $0) as? String } }
     let steps = min(extent, 64)
     var start = marker, end = marker
@@ -161,7 +173,11 @@ func markerText(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid
 func textAt(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid: pid_t) -> [String: Any]? {
     guard let range = axRange(paramAttr(e, "AXRangeForPosition", pos)), range.location >= 0 else { return nil }
     let count = (attr(e, kAXNumberOfCharactersAttribute) as? Int) ?? Int.max
-    let loc = min(range.location, max(0, count - 1))
+    var loc = min(range.location, max(0, count - 1))
+    // AXRangeForPosition can answer the nearest caret position (the gap after the character under the pointer
+    // when it is in that character's right half): use the character whose box holds the pointer.
+    func box(_ i: Int) -> CGRect? { axRect(paramAttr(e, "AXBoundsForRange", rangeValue(i, 1))).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } }
+    if loc > 0, let here = box(loc), !here.contains(point), let before = box(loc - 1), before.contains(point) { loc -= 1 }
     let start = max(0, loc - extent), end = min(count, loc + extent + 1)
     guard end > start, let text = paramAttr(e, "AXStringForRange", rangeValue(start, end - start)) as? String else { return nil }
     let utf16 = Array(text.utf16)
@@ -252,6 +268,7 @@ func recognise(_ image: CGImage, region: CGRect, at p: CGPoint) -> OcrHit? {
         guard let c = o.topCandidates(1).first else { return nil }
         return (c, toGlobal(o.boundingBox))
     }
+    debug("ocr: \(lines.count) lines, nearest \(lines.map { Int(distance($0.1)) }.min().map(String.init) ?? "none") pt")
     guard let (line, lineRect) = lines.filter({ distance($0.1) <= 24 }).min(by: { distance($0.1) < distance($1.1) }) else { return nil }
     let s = line.string
     var best: (index: String.Index, rect: CGRect, d: CGFloat)?
@@ -288,6 +305,7 @@ func readOcr(_ p: CGPoint, own: Set<pid_t>) -> [String: Any]? {
         DispatchQueue.main.async { if !probe.screenRequested { probe.request("screen") } }
         return ["kind": "unsupported", "source": "Screen", "pid": 0, "reason": "no-screen-permission"]
     }
+    switch shot { case .failed: debug("ocr: capture failed"); case .denied: break; case .image(let i, let r): debug("ocr: captured \(i.width)x\(i.height) px for \(Int(r.width))x\(Int(r.height)) pt") }
     guard case .image(let image, let region) = shot, let hit = recognise(image, region: region, at: p) else { return nil }
     let el = elementAt(p)
     var pid: pid_t = 0; if let el { AXUIElementGetPid(el, &pid) }
@@ -375,6 +393,9 @@ func readCommands() {
                         send(["kind": "raise-app", "result": error == nil ? "ok" : "failed"])
                     }
                 }
+            }
+            if let o = d["debugScan"] as? [String: Any], let x = o["x"] as? Double, let y = o["y"] as? Double {
+                DispatchQueue.main.async { probe.debugScan(CGPoint(x: x, y: y)) }
             }
             if let what = d["requestPermission"] as? String { DispatchQueue.main.async { probe.request(what) } }
             if d["checkPermissions"] as? Bool == true { DispatchQueue.main.async { probe.checkPermissions(probeScreen: true) } }
@@ -491,6 +512,14 @@ final class Probe {
             send(["kind": "pointer-move", "x": p.x, "y": p.y])
             self.update(p)
         }
+    }
+
+    /// Debug only: a scan at a point, as if the scan key were pressed there.
+    func debugScan(_ p: CGPoint) {
+        gesture += 1; sequence += 1
+        send(["kind": "shift-down", "gesture": gesture, "x": p.x, "y": p.y])
+        send(["kind": "cursor", "x": p.x, "y": p.y, "pid": 0, "hwnd": 0, "shift": true, "sequence": sequence, "gesture": gesture, "delegated": false])
+        worker.submit(Job(point: p, sequence: sequence, gesture: gesture, ocrOnly: false))
     }
 
     func keyChanged() { keyIsDown = false; update(pointer()) }

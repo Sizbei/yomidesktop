@@ -32,3 +32,4 @@ __pycache__/
 # macOS build output
 /dist/
 /source/native/TextProbe-mac
+/test-pages/

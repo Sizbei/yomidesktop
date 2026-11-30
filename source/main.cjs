@@ -143,12 +143,14 @@ function requestOcr(event){if(!preferences.ocrEnabled||!native?.stdin?.writable|
 // moved off screen and back: popupOpen says whether the user can see it.
 let popupOpen=false;
 const popupVisible=()=>Boolean(popupOpen&&popup&&!popup.isDestroyed());
-function parkPopup(){const b=popup.getBounds();popup.setBounds({x:-32000,y:-32000,width:b.width,height:b.height});}
+// macOS keeps windows on screen, so there the popup is really hidden (a panel still takes clicks after showInactive).
+function parkPopup(){if(isMac){popup.hide();return;}const b=popup.getBounds();popup.setBounds({x:-32000,y:-32000,width:b.width,height:b.height});}
 function hidePopup(){popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&popupOpen){popupOpen=false;parkPopup();}vlcBridge?.release();}
+const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
 async function lookup(raw){
-  if(!engineReady||!preferences.enabled||!popupReady)return;
-  if(!popupSession.accepts({gesture:raw.nativeGesture,sequence:raw.nativeSequence}))return;
-  const source=validateSource(raw,scanLength);if(!source)return;
+  if(!engineReady||!preferences.enabled||!popupReady){debugLog('lookup-skip',`engine ${engineReady} enabled ${preferences.enabled} popup ${popupReady}`);return;}
+  if(!popupSession.accepts({gesture:raw.nativeGesture,sequence:raw.nativeSequence})){debugLog('lookup-skip','stale gesture/sequence');return;}
+  const source=validateSource(raw,scanLength);if(!source){debugLog('lookup-skip','invalid source');return;}
   lastSourcePid=source.pid||0;lastSourceWindow=source.hwnd||0;
   const key=source.source+'\0'+source.text+'\0'+source.offset;
   const pointer=toDip({x:source.x,y:source.y});
@@ -159,13 +161,16 @@ async function lookup(raw){
   try{
     const result=await popup.webContents.executeJavaScript(`window.yomiDesktop.lookup(${JSON.stringify(source)})`);
     if(id!==requestId||result.stale)return;
-    if(!result.count){hidePopup();return;}
+    if(!result.count){debugLog('lookup-empty',`${source.provider} ${result.count}`);hidePopup();return;}
     const p=toDip({x:source.x,y:source.y});
     const a=source.rect?toDipRect({x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...p,width:1,height:1};
     const area=screen.getDisplayNearestPoint(p).workArea;
-    popup.setBounds(placePopup(a,popupSize,area));if(!popup.isVisible())popup.showInactive();popupOpen=true;popup.moveTop();
+    const wasVisible=popup.isVisible();popup.setBounds(placePopup(a,popupSize,area));if(!wasVisible)popup.showInactive();popupOpen=true;popup.moveTop();
+    debugLog('popup-show',`wasVisible ${wasVisible} nowVisible ${popup.isVisible()} ${JSON.stringify(popup.getBounds())}`);
     popupSession.shown(anchor);
     lastUnsupported='';setStatus({...readyPhase(),lastLookupMs:Date.now()-started});
+    // Opt-in only (YOMIDESKTOP_DEBUG=1): which reader answered. Looked-up text is never logged otherwise.
+    if(process.env.YOMIDESKTOP_DEBUG)log('lookup-debug',`${source.provider} ${source.source} ${Array.from(source.query).slice(0,6).join('')} ${result.count} ${Date.now()-started}ms`);
     vlcBridge?.hold(source);
   }catch(e){if(id!==requestId)return;hidePopup();log('lookup-error',errorMessage(e));setStatus(phase('phase.failed',{key:scanKey().label}));}
 }
@@ -173,7 +178,7 @@ function startNative(){
   if(shuttingDown)return;
   native=spawn(path.join(__dirname,'native',isMac?'TextProbe-mac':'TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});sendOwnPids();
   native.on('error',e=>{log('native-error',errorMessage(e));setStatus({native:false,...phase('phase.noReader')});});
-  native.stderr.on('data',()=>{});
+  native.stderr.on('data',d=>{if(process.env.YOMIDESKTOP_DEBUG)for(const line of String(d).trim().split('\n'))log('native-debug',line);});
   const lines=readline.createInterface({input:native.stdout});
   lines.on('line',line=>{let event;try{event=JSON.parse(line);}catch{return;}
     switch(event.kind){
@@ -192,6 +197,7 @@ function startNative(){
         break;
       }
       case 'result':{
+        debugLog('result',`${event.data?.kind||'null'} ${event.data?.provider||''} accepted ${popupSession.accepts(event)}`);
         if(!popupSession.accepts(event))break;
         if(event.data?.kind==='delegated')break;
         if(event.data?.kind==='unsupported'){
@@ -314,6 +320,10 @@ function leaveOldLauncher(){
 if(!app.requestSingleInstanceLock()&&!testMode){app.quit();}
 else{
   app.on('second-instance',()=>mainWindow?.show());
+  // Debug only (YOMIDESKTOP_DEBUG=1): write "scan X Y" or "hide" to <data>/debug-command to drive the app without focus changes.
+  if(process.env.YOMIDESKTOP_DEBUG)fs.watch(data,(_t,name)=>{if(name!=='debug-command')return;let cmd='';try{cmd=fs.readFileSync(path.join(data,name),'utf8').trim();fs.unlinkSync(path.join(data,name));}catch{return;}
+    const [verb,x,y]=cmd.split(/\s+/);debugLog('debug-command',cmd);
+    if(verb==='hide')hidePopup();else if(verb==='scan')native?.stdin?.write(JSON.stringify({debugScan:{x:Number(x),y:Number(y)}})+'\n');});
   ipcMain.handle('desktop:command',handleCommand);
   ipcMain.on('desktop:close-popup',e=>{if(popup?.webContents===e.sender)hidePopup();});
   ipcMain.on('desktop:popup-log',(e,event,details)=>{if(popup?.webContents===e.sender)log(String(event),details);});
