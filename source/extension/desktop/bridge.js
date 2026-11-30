@@ -21,7 +21,7 @@ await Application.main(true,async(application)=>{
     // Setup wizard: download a Yomitan dictionary and enable it, like Yomitan's own import.
     // Progress goes to the wizard as one number from 0 to 1: download 0-0.15, check 0.15-0.3, writing 0.3-1.
     importUrl:async(url)=>{
-      let sent=-1,last=0;const report=(part)=>{part=Math.max(0,Math.min(1,part));const now=Date.now();if(part-sent<0.01&&now-last<1000)return;sent=part;last=now;window.desktopHost.command('import-progress',{part}).catch(()=>{});};
+      let sent=-1,last=0;const report=(part)=>{part=Math.max(0,Math.min(1,part));const now=Date.now();if(part<=sent)return;/* the importer has several stages: never go backwards */if(part-sent<0.01&&now-last<1000)return;sent=part;last=now;window.desktopHost.command('import-progress',{part}).catch(()=>{});};
       const response=await fetch(url,{cache:'no-store'});if(!response.ok)throw new Error('Download failed ('+response.status+')');
       const size=Number(response.headers.get('content-length'))||0;const chunks=[];let received=0;
       for(const reader=response.body.getReader();;){const {done,value}=await reader.read();if(done)break;chunks.push(value);received+=value.length;if(size)report(0.15*received/size);}

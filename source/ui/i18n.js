@@ -36,7 +36,7 @@ en:{
   'err.starting':'The engine is still starting. Try again in a few seconds.','err.command':'Unsupported command',
   'popup.ocr':'Text recognized locally from the screen',
   // Setup wizard
-  'setup.title':'YomiDesktop · Setup','setup.sub':'Guided setup','setup.s1':'Key','setup.s2':'Dictionaries','setup.s3':'Anki','setup.s4':'Done',
+  'setup.title':'YomiDesktop · Setup','setup.close':'Close setup','setup.sub':'Guided setup','setup.s1':'Key','setup.s2':'Dictionaries','setup.s3':'Anki','setup.s4':'Done',
   'setup.welcome':'WELCOME','setup.welcomeH':'Ready in 4 steps.',
   'setup.welcomeP1':'Point at a Japanese word in any program, press a key and the translation appears. Works on videos, games, visual novels, chats and images.',
   'setup.welcomeP2':'If you don’t want to change anything, just press <b>Next</b>: the recommended choices are already selected.',
@@ -93,7 +93,7 @@ it:{
   'err.engine':'Il motore Yomitan non risponde.','err.noEngine':'Motore non disponibile','err.unauthorized':'Richiesta non autorizzata','err.badKey':'Tasto non valido',
   'err.starting':'Il motore si sta ancora avviando. Riprova tra qualche secondo.','err.command':'Comando non supportato',
   'popup.ocr':'Testo riconosciuto localmente dallo schermo',
-  'setup.title':'YomiDesktop · Configurazione','setup.sub':'Configurazione guidata','setup.s1':'Tasto','setup.s2':'Dizionari','setup.s3':'Anki','setup.s4':'Fine',
+  'setup.title':'YomiDesktop · Configurazione','setup.close':'Chiudi configurazione','setup.sub':'Configurazione guidata','setup.s1':'Tasto','setup.s2':'Dizionari','setup.s3':'Anki','setup.s4':'Fine',
   'setup.welcome':'BENVENUTO','setup.welcomeH':'Pronto in 4 passi.',
   'setup.welcomeP1':'Punti una parola giapponese in qualsiasi programma, premi un tasto e appare la traduzione. Funziona su video, giochi, visual novel, chat e immagini.',
   'setup.welcomeP2':'Se non vuoi cambiare niente, premi solo <b>Avanti</b>: le scelte consigliate sono già pronte.',
