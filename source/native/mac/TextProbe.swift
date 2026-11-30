@@ -300,10 +300,14 @@ final class Flag { private let lock = NSLock(); private var v: Bool?
     var value: Bool? { get { lock.lock(); defer { lock.unlock() }; return v } set { lock.lock(); v = newValue; lock.unlock() } } }
 let screenGranted = Flag()
 
-/// The list of windows to leave out of a capture (YomiDesktop's own popup) changes rarely: asked again after 5 s.
+/// Displays and running apps (to leave YomiDesktop's own popup out of a capture) change rarely: the list is kept
+/// until it lacks the display or our app, or after 10 minutes. Asking costs 50-150 ms per press.
 final class ContentCache { private let lock = NSLock(); private var value: (SCShareableContent, DispatchTime)?
-    func get() -> SCShareableContent? { lock.lock(); defer { lock.unlock() }
-        guard let (c, t) = value, DispatchTime.now().uptimeNanoseconds - t.uptimeNanoseconds < 5_000_000_000 else { return nil }; return c }
+    func get(display: CGDirectDisplayID, own: Set<pid_t>) -> SCShareableContent? { lock.lock(); defer { lock.unlock() }
+        guard let (c, t) = value, DispatchTime.now().uptimeNanoseconds - t.uptimeNanoseconds < 600_000_000_000,
+              c.displays.contains(where: { $0.displayID == display }),
+              c.applications.contains(where: { own.contains($0.processID) }) else { return nil }  // own also holds helper pids
+        return c }
     func set(_ c: SCShareableContent) { lock.lock(); value = (c, .now()); lock.unlock() } }
 let shareableContent = ContentCache()
 
@@ -316,8 +320,9 @@ func capture(around p: CGPoint, size: CGSize = captureSize, own: Set<pid_t>) -> 
     Task {
         defer { done.signal() }
         var content: SCShareableContent
-        if let cached = shareableContent.get() { content = cached }
-        else { do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true); shareableContent.set(content) }
+        // All windows, not only on-screen ones: our popup is listed even while hidden, so a kept list still excludes it.
+        if let cached = shareableContent.get(display: display, own: own) { content = cached }
+        else { do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false); shareableContent.set(content) }
         catch {
             let declined = (error as NSError).domain == SCStreamErrorDomain && (error as NSError).code == SCStreamError.Code.userDeclined.rawValue
             box.set(declined ? .denied : .failed); return
@@ -395,6 +400,59 @@ func pick(_ lines: [OcrLine], at p: CGPoint, reach: CGFloat = 24) -> OcrHit? {
                   rect: best.rect, confidence: line.confidence, line: lineRect)
 }
 
+/// Reads a capture of `region`: the strip around `p` first, the whole image only when needed.
+func readShot(_ image: CGImage, region: CGRect, at p: CGPoint) -> (hit: OcrHit?, region: CGRect, lines: [OcrLine], log: String) {
+    var log = ""
+    if let (crop, strip) = cropStrip(image, region: region, around: p) {
+        let lines = ocrLines(crop, region: strip), hit = pick(lines, at: p)
+        let cut = hit.map { cutAtEdge($0, region: strip, at: p) } ?? true
+        log = "strip \(lines.count) lines \(hit == nil ? "no hit" : cut ? "cut" : "hit")"
+        if let hit, !cut { return (hit, strip, lines, log) }
+    }
+    let lines = ocrLines(image, region: region), hit = pick(lines, at: p)
+    return (hit, region, lines, log + ", full \(lines.count) lines \(hit == nil ? "no hit" : "hit")")
+}
+
+/// The strip (stripSize, centred on `p`, kept inside `region`) cut out of a capture of `region`, without copying pixels.
+func cropStrip(_ image: CGImage, region: CGRect, around p: CGPoint) -> (CGImage, CGRect)? {
+    let scale = CGFloat(image.width) / region.width
+    let w = min(stripSize.width, region.width), h = min(stripSize.height, region.height)
+    let x = min(max(p.x - w / 2, region.minX), region.maxX - w), y = min(max(p.y - h / 2, region.minY), region.maxY - h)
+    let pixels = CGRect(x: (x - region.minX) * scale, y: (y - region.minY) * scale, width: w * scale, height: h * scale).integral
+    guard let crop = image.cropping(to: pixels) else { return nil }
+    let strip = CGRect(x: region.minX + pixels.minX / scale, y: region.minY + pixels.minY / scale,
+                       width: CGFloat(crop.width) / scale, height: CGFloat(crop.height) / scale)
+    return (crop, strip)
+}
+
+/// Whether the strip may have cut the hit's line where the lookup needs it: across the line (characters cut in half)
+/// or ahead of the pointer within about 12 characters (a lookup reads forward from the pointer). Text cut off before
+/// the pointer only loses sentence context, so it does not cost a second read.
+func cutAtEdge(_ hit: OcrHit, region: CGRect, at p: CGPoint) -> Bool {
+    let l = hit.line, edge: CGFloat = 3
+    if l.height > l.width * 1.5 {  // vertical text reads downwards
+        return l.minX - region.minX < edge || region.maxX - l.maxX < edge
+            || (region.maxY - l.maxY < edge && region.maxY - p.y < 12 * l.width)
+    }
+    return l.minY - region.minY < edge || region.maxY - l.maxY < edge
+        || (region.maxX - l.maxX < edge && region.maxX - p.x < 12 * l.height)
+}
+
+/// Reads a small rendered Japanese word once, so Vision has its model loaded before the first press.
+func warmUpOcr() {
+    let w = 160, h = 48
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+    ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    let font = CTFontCreateWithName("Hiragino Sans W3" as CFString, 28, nil)
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: "日本語", attributes: [.font: font, .foregroundColor: CGColor(gray: 0, alpha: 1)]))
+    ctx.textPosition = CGPoint(x: 12, y: 12); CTLineDraw(line, ctx)
+    guard let image = ctx.makeImage() else { return }
+    let started = DispatchTime.now()
+    let lines = ocrLines(image, region: CGRect(x: 0, y: 0, width: w, height: h))
+    debug("ocr: warmed up in \((DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000) ms, read \(lines.first?.text.string ?? "nothing")")
+}
+
 /// Kept for the CLI (--ocr-image) and tests.
 func recognise(_ image: CGImage, region: CGRect, at p: CGPoint) -> OcrHit? { pick(ocrLines(image, region: region), at: p) }
 
@@ -410,19 +468,21 @@ func readOcr(_ p: CGPoint, own: Set<pid_t>, gesture: Int64 = -1) -> [String: Any
        let hit = pick(cache.lines, at: p, reach: 4) {
         found = hit; debug("ocr: reused lines of this press")
     }
-    for size in found == nil ? [stripSize, captureSize] : [] {
-        let shot = capture(around: p, size: size, own: own)
+    if found == nil {
+        // One capture of the full area; the strip inside it is read first (about a third of the pixels), the full
+        // image only when the strip has no hit or cuts the line where the lookup needs it.
+        let started = DispatchTime.now()
+        let ms = { Int((DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000) }
+        let shot = capture(around: p, size: captureSize, own: own)
         if case .denied = shot {
             DispatchQueue.main.async { if !probe.screenRequested { probe.request("screen") } }
             return ["kind": "unsupported", "source": "Screen", "pid": 0, "reason": "no-screen-permission"]
         }
         guard case .image(let image, let region) = shot else { debug("ocr: capture failed"); return nil }
-        let lines = ocrLines(image, region: region)
-        let hit = pick(lines, at: p)
-        // In the strip, a line that reaches its edge may be cut off (long line, vertical text): read the full area.
-        let cut = hit.map { h in size == stripSize && (h.line.minX - region.minX < 3 || region.maxX - h.line.maxX < 3 || h.line.minY - region.minY < 3 || region.maxY - h.line.maxY < 3) } ?? true
-        debug("ocr: \(Int(region.width))x\(Int(region.height)) pt, \(lines.count) lines, \(hit == nil ? "no hit" : cut ? "cut at edge" : "hit")")
-        if let hit, !cut || size == captureSize { found = hit; ocrCache = (gesture, .now(), region, lines); break }
+        let captured = ms()
+        let read = readShot(image, region: region, at: p)
+        debug("ocr: capture \(captured) ms, \(read.log), total \(ms()) ms")
+        if let hit = read.hit { found = hit; ocrCache = (gesture, .now(), read.region, read.lines) }
     }
     guard let hit = found else { return nil }
     let el = elementAt(p)
@@ -548,6 +608,17 @@ func cli() -> Bool {
             let out: [String: Any] = ["text": hit.text, "offset": hit.offset, "query": q, "rect": rectDict(hit.rect)]
             print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
         } else { print("null") }
+        exit(0)
+    }
+    // Like a screen capture: the image is the capture area at `scale` pixels per point (strip first, then full).
+    if a.count == 6, a[1] == "--ocr-shot", let x = Double(a[3]), let y = Double(a[4]), let scale = Double(a[5]) {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: a[2]) as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { print("{\"error\":\"image\"}"); exit(1) }
+        let region = CGRect(x: 0, y: 0, width: Double(img.width) / scale, height: Double(img.height) / scale)
+        let read = readShot(img, region: region, at: CGPoint(x: x, y: y))
+        let out: [String: Any] = ["text": read.hit?.text ?? NSNull(), "offset": read.hit?.offset ?? -1, "log": read.log,
+                                  "region": rectDict(read.region)]
+        print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
         exit(0)
     }
     if a.count == 4, a[1] == "--point", let x = Double(a[2]), let y = Double(a[3]) {
@@ -700,6 +771,12 @@ probe.checkPermissions()
 DispatchQueue.global().async {
     let ok = (try? VNRecognizeTextRequest().supportedRecognitionLanguages().contains("ja-JP")) ?? false
     send(["kind": "ocr-ready", "available": ok, "language": "ja"])
+    // Once at start, so the first press does not pay for it: loading the Japanese text model takes up to ~1 s,
+    // and the list of displays and apps for a capture (only when Screen Recording is already allowed: no prompt).
+    if ok { warmUpOcr() }
+    if CGPreflightScreenCaptureAccess() {
+        Task { if let c = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) { shareableContent.set(c) } }
+    }
 }
 NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
     if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
