@@ -41,6 +41,7 @@ enum ScanKey {
     case modifier(CGEventFlags)
     case key(UInt16)
     case mouse(Int)  // CGMouseButton raw value
+    case none        // a key macOS has no code for: never scans
 }
 let vkToMac: [Int: UInt16] = {
     var m: [Int: UInt16] = [
@@ -65,7 +66,7 @@ func scanKey(_ vk: Int) -> ScanKey {
     case 0x04: return .mouse(2)
     case 0x05: return .mouse(3)
     case 0x06: return .mouse(4)
-    default: if let code = vkToMac[vk] { return .key(code) }; return .modifier(.maskShift)
+    default: if let code = vkToMac[vk] { return .key(code) }; return .none
     }
 }
 
@@ -83,7 +84,10 @@ final class KeyWatch {
     }
     func isDown(_ code: UInt16) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return down.contains(code) || CGEventSource.keyState(.combinedSessionState, key: code)
+        // keyUp can be missed (Secure Event Input): the event source state is the truth for "still held".
+        let held = CGEventSource.keyState(.combinedSessionState, key: code)
+        if !held { let tapped = down.remove(code) != nil; return tapped }
+        return true
     }
     private var escHeld = false
     /// Esc seen by the key monitor, or by polling (works even when key events are filtered).
@@ -100,6 +104,7 @@ func isHeld(_ key: ScanKey) -> Bool {
     case .modifier(let flag): return CGEventSource.flagsState(.combinedSessionState).contains(flag)
     case .key(let code): return keys.isDown(code)
     case .mouse(let b): return CGEventSource.buttonState(.combinedSessionState, button: CGMouseButton(rawValue: UInt32(b))!)
+    case .none: return false
     }
 }
 
@@ -133,7 +138,7 @@ func windowTitle(_ e: AXUIElement) -> String {
 }
 func rectDict(_ r: CGRect) -> [String: Double] { ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height] }
 
-enum Direct { case text([String: Any]), unsupported(pid_t), none }
+enum Direct { case text([String: Any]), unsupported(pid_t), none, skip }
 
 func elementAt(_ p: CGPoint) -> AXUIElement? {
     var el: AXUIElement?
@@ -143,7 +148,8 @@ func elementAt(_ p: CGPoint) -> AXUIElement? {
 func readDirect(_ p: CGPoint, extent: Int, own: Set<pid_t>) -> Direct {
     guard var el = elementAt(p) else { return .none }
     var pid: pid_t = 0; AXUIElementGetPid(el, &pid)
-    if own.contains(pid) { return .none }
+    if own.contains(pid) { return .skip }  // the popup itself: nested lookups are Yomitan's own job
+    if (attr(el, kAXSubroleAttribute) as? String) == (kAXSecureTextFieldSubrole as String) { return .skip }
     // Chromium and Electron apps build their accessibility tree only when asked to.
     if !manualAccessibility.contains(pid) {
         manualAccessibility.insert(pid)
@@ -222,18 +228,30 @@ func displayFor(_ p: CGPoint) -> (CGDirectDisplayID, CGRect)? {
     return (id, CGDisplayBounds(id))
 }
 
-func capture(around p: CGPoint, own: Set<pid_t>) -> (CGImage, CGRect)? {
-    guard let (display, bounds) = displayFor(p) else { return nil }
+enum Shot { case image(CGImage, CGRect), denied, failed }
+/// Result slot for one capture; a capture that times out can no longer write into the next one's.
+final class ShotBox { let lock = NSLock(); var value = Shot.failed; var closed = false
+    func set(_ v: Shot) { lock.lock(); if !closed { value = v }; lock.unlock() }
+    func close() -> Shot { lock.lock(); closed = true; let v = value; lock.unlock(); return v } }
+/// Screen Recording as ScreenCaptureKit last answered it (CGPreflightScreenCaptureAccess caches until relaunch).
+final class Flag { private let lock = NSLock(); private var v: Bool?
+    var value: Bool? { get { lock.lock(); defer { lock.unlock() }; return v } set { lock.lock(); v = newValue; lock.unlock() } } }
+let screenGranted = Flag()
+
+func capture(around p: CGPoint, own: Set<pid_t>) -> Shot {
+    guard let (display, bounds) = displayFor(p) else { return .failed }
     let w = min(captureSize.width, bounds.width), h = min(captureSize.height, bounds.height)
     let x = min(max(p.x - w / 2, bounds.minX), bounds.maxX - w), y = min(max(p.y - h / 2, bounds.minY), bounds.maxY - h)
     let region = CGRect(x: x, y: y, width: w, height: h)
-    let done = DispatchSemaphore(value: 0)
-    var image: CGImage?
+    let done = DispatchSemaphore(value: 0), box = ShotBox()
     Task {
         defer { done.signal() }
         let content: SCShareableContent
         do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
-        catch { denied = true; return }  // no Screen Recording grant (preflight caches until relaunch, so ask SCK)
+        catch {
+            let declined = (error as NSError).domain == SCStreamErrorDomain && (error as NSError).code == SCStreamError.Code.userDeclined.rawValue
+            box.set(declined ? .denied : .failed); return
+        }
         guard let scDisplay = content.displays.first(where: { $0.displayID == display }) else { return }
         let ours = content.applications.filter { own.contains($0.processID) }
         let filter = SCContentFilter(display: scDisplay, excludingApplications: ours, exceptingWindows: [])
@@ -242,12 +260,13 @@ func capture(around p: CGPoint, own: Set<pid_t>) -> (CGImage, CGRect)? {
         config.sourceRect = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
         config.width = Int(region.width * scale); config.height = Int(region.height * scale)
         config.showsCursor = false
-        image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { box.set(.image(image, region)) }
     }
-    guard done.wait(timeout: .now() + 3) == .success, let image else { return nil }
-    return (image, region)
+    _ = done.wait(timeout: .now() + 3)
+    let shot = box.close()
+    if case .image = shot { screenGranted.value = true } else if case .denied = shot { screenGranted.value = false }
+    return shot
 }
-var denied = false  // worker thread only
 
 struct OcrHit { let text: String; let offset: Int; let rect: CGRect; let confidence: Float }
 
@@ -300,13 +319,13 @@ func recognise(_ image: CGImage, region: CGRect, at p: CGPoint) -> OcrHit? {
 }
 
 func readOcr(_ p: CGPoint, own: Set<pid_t>) -> [String: Any]? {
-    denied = false
+    if let el = elementAt(p) { var pid: pid_t = 0; AXUIElementGetPid(el, &pid); if own.contains(pid) { return nil } }
     let shot = capture(around: p, own: own)
-    if denied {
+    if case .denied = shot {
         if !screenRequested { screenRequested = true; DispatchQueue.main.async { _ = CGRequestScreenCaptureAccess() } }
         return ["kind": "unsupported", "source": "Screen", "pid": 0, "reason": "no-screen-permission"]
     }
-    guard let (image, region) = shot, let hit = recognise(image, region: region, at: p) else { return nil }
+    guard case .image(let image, let region) = shot, let hit = recognise(image, region: region, at: p) else { return nil }
     let el = elementAt(p)
     var pid: pid_t = 0; if let el { AXUIElementGetPid(el, &pid) }
     let name = pid > 0 ? appName(pid) : "Screen"
@@ -324,7 +343,8 @@ struct Job { let point: CGPoint; let sequence: Int64; let gesture: Int64; let oc
 final class Worker {
     private let lock = NSLock(), signal = DispatchSemaphore(value: 0)
     private var pending: Job?
-    private(set) var busy = false
+    private var _busy = false
+    var busy: Bool { get { lock.lock(); defer { lock.unlock() }; return _busy } set { lock.lock(); _busy = newValue; lock.unlock() } }
     private var latest: Int64 = 0
     func submit(_ job: Job) {
         lock.lock()
@@ -358,6 +378,8 @@ func lookup(_ job: Job) -> Any? {
         case .unsupported(let pid):
             if ocrOn, let hit = readOcr(job.point, own: own) { return hit }
             return ["kind": "unsupported", "source": appName(pid), "pid": pid, "reason": "no-character-provider"]
+        case .skip:
+            return nil
         case .none:
             break
         }
@@ -384,7 +406,11 @@ func readCommands() {
                 DispatchQueue.main.async {
                     let app = NSRunningApplication.runningApplications(withBundleIdentifier: "net.ankiweb.dtop").first
                         ?? NSWorkspace.shared.runningApplications.first { $0.localizedName == "Anki" }
-                    send(["kind": "raise-app", "result": app?.activate() == true ? "ok" : "not-running"])
+                    guard let url = app?.bundleURL else { send(["kind": "raise-app", "result": "not-running"]); return }
+                    let config = NSWorkspace.OpenConfiguration(); config.activates = true
+                    NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
+                        send(["kind": "raise-app", "result": error == nil ? "ok" : "failed"])
+                    }
                 }
             }
             if let w = d["ownerWindow"] { send(["kind": "owner-attached", "window": w, "ok": false]) }
@@ -443,7 +469,7 @@ final class Probe {
         let now = Date()
         if now.timeIntervalSince(lastPerm) > 2 {
             lastPerm = now
-            let p = (ax: AXIsProcessTrusted(), screen: CGPreflightScreenCaptureAccess(), input: CGPreflightListenEventAccess())
+            let p = (ax: AXIsProcessTrusted(), screen: screenGranted.value ?? CGPreflightScreenCaptureAccess(), input: CGPreflightListenEventAccess())
             if p != perms || !permsSent {
                 perms = p; permsSent = true
                 send(["kind": "permissions", "accessibility": p.ax, "screen": p.screen, "inputMonitoring": p.input])
@@ -464,7 +490,7 @@ final class Probe {
         if held && !previousHeld { gesture += 1; send(["kind": "shift-down", "gesture": gesture, "x": p.x, "y": p.y]) }
         if held && (!previousHeld || p != lastScan) {
             sequence += 1
-            let el = elementAt(p); var pid: pid_t = 0; if let el { AXUIElementGetPid(el, &pid) }
+            let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0  // not read by main.cjs; no AX call here
             send(["kind": "cursor", "x": p.x, "y": p.y, "pid": pid, "hwnd": 0, "shift": true,
                   "sequence": sequence, "gesture": gesture, "delegated": false])
             worker.submit(Job(point: p, sequence: sequence, gesture: gesture, ocrOnly: false))

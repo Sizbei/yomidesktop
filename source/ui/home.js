@@ -29,6 +29,8 @@ setLanguage('en');
 host.onStatus(update);
 host.command('status').then(s=>{update(s);$('anki-server').value=s.preferences.ankiServer;$('anki-deck').value=s.preferences.ankiDeck;$('autostart').checked=s.preferences.startAtLogin;$('ocr-toggle').checked=s.preferences.ocrEnabled!==false;});
 $('language').onchange=()=>host.command('set-language',{language:$('language').value});
+// macOS names the keys Control and Option.
+if(/Macintosh/.test(navigator.userAgent))for(const [key,label] of [['ctrl','Control'],['alt','Option']]){const b=document.querySelector(`#key-menu button[data-key="${key}"]`);if(b)b.textContent=label;}
 $('perm-ax').onclick=()=>host.command('open-permission',{pane:'accessibility'});
 $('perm-screen').onclick=()=>host.command('open-permission',{pane:'screen'});
 $('toggle').onchange=()=>host.command('toggle',{enabled:$('toggle').checked});

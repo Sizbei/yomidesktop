@@ -2,7 +2,10 @@
 const $=id=>document.getElementById(id);const host=window.desktopHost;
 const steps=[...document.querySelectorAll('.step')];const pills=[...document.querySelectorAll('.steps li')];
 let current=0,info=null,busy=false,ankiConnected=false;
-const keyLabel={shift:'Shift',ctrl:'Ctrl',alt:'Alt'};
+const isMac=/Macintosh/.test(navigator.userAgent);
+const keyLabel={shift:'Shift',ctrl:isMac?'Control':'Ctrl',alt:isMac?'Option':'Alt'};
+// macOS names the keys Control and Option.
+for(const input of document.querySelectorAll('input[name="key"]')){const kbd=input.parentElement.querySelector('kbd');if(kbd&&keyLabel[input.value])kbd.textContent=keyLabel[input.value];}
 let t=I18N.translator('en'),language='en';
 function setLanguage(next){
   language=I18N.strings[next]?next:'en';t=I18N.translator(language);document.documentElement.lang=language;document.title=t('setup.title');
