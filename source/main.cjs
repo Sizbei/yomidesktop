@@ -219,14 +219,21 @@ function startNative(){
   });
   native.on('exit',()=>{hidePopup();setStatus({native:false});if(!shuttingDown){log('native-restart');setTimeout(startNative,1000);}});
 }
-// Setup wizard and repair: download and import suggested dictionaries, one at a time.
-async function installDictionaries(ids){
+// Setup wizard and repair: download and import suggested dictionaries, one at a time. Two imports of the same
+// dictionary running together both write it (it then shows twice), so a request made while one runs gets its result.
+let installing=null;
+function installDictionaries(ids){
+  if(!installing)installing=runInstall(ids).finally(()=>{installing=null;});
+  return installing;
+}
+async function runInstall(ids){
   const wanted=suggestedDictionaries.filter(d=>(ids||[]).includes(d.id));const results=[];
   for(const [index,d] of wanted.entries()){
     setStatus({setupProgress:{index,total:wanted.length,title:d.title}});
     try{
       // An interrupted earlier import leaves an empty dictionary behind: remove it, then import again.
-      for(const broken of emptyDictionaries(await bridge('dictionaries')).filter(x=>d.match.test(String(x.title||'')))){await bridge('deleteDictionary',broken.title);log('setup-dictionary-repair',broken.title);}
+      const brokenTitles=new Set(emptyDictionaries(await bridge('dictionaries')).map(x=>String(x.title||'')).filter(title=>d.match.test(title)));
+      for(const title of brokenTitles){await bridge('deleteDictionary',title);log('setup-dictionary-repair',title);}
       if(!installedIds(await bridge('dictionaries')).includes(d.id))await bridge('importUrl',d.url);results.push({id:d.id,ok:true});log('setup-dictionary',d.title);}
     catch(e){results.push({id:d.id,ok:false,message:errorMessage(e)});log('setup-dictionary-error',d.title+' '+errorMessage(e));}
   }
@@ -339,6 +346,7 @@ else{
     const [verb,x,y]=cmd.split(/\s+/);debugLog('debug-command',cmd);
     if(verb==='dicts')Promise.all([bridge('dictionaries'),bridge('options')]).then(([info,o])=>{const p=o.profiles[o.profileCurrent].options;debugLog('debug-dicts',JSON.stringify({installed:info.map(d=>({title:d.title,counts:d.counts?.terms?.total})),profile:p.dictionaries.map(d=>({name:d.name,enabled:d.enabled}))}));}).catch(e=>debugLog('debug-dicts',errorMessage(e)));
     if(verb==='probe')native?.stdin?.write(JSON.stringify({debugProbe:{pid:Number(x),text:y}})+'\n');
+    if(verb==='counts')bridge('counts').then(c=>debugLog('debug-counts',JSON.stringify(c))).catch(e=>debugLog('debug-counts',errorMessage(e)));
     if(verb==='hide')hidePopup();else if(verb==='scan')native?.stdin?.write(JSON.stringify({debugScan:{x:Number(x),y:Number(y)}})+'\n');});
   ipcMain.handle('desktop:command',handleCommand);
   ipcMain.on('desktop:close-popup',e=>{if(popup?.webContents===e.sender)hidePopup();});

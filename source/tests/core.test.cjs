@@ -35,6 +35,14 @@ test('an interrupted import (dictionary with no entries) does not count as insta
   assert.deepEqual(emptyDictionaries([partial]).map(d=>d.title),['BCCWJ']);
   assert.deepEqual(installedIds([partial]),[]);
 });
+test('a dictionary imported twice is broken and offered for repair',()=>{
+  const {emptyDictionaries,installedIds,repairableDictionaries}=require('../setup.cjs');
+  const full={terms:{total:437367},termMeta:{total:0},kanji:{total:0},kanjiMeta:{total:0},tagMeta:{total:46},media:{total:472}};
+  const twice=[{title:'Jitendex.org [2026-11-23]',counts:full},{title:'Jitendex.org [2026-11-23]',counts:full},{title:'JMnedict [2026-11-29]',counts:full}];
+  assert.deepEqual(emptyDictionaries(twice).map(d=>d.title),['Jitendex.org [2026-11-23]','Jitendex.org [2026-11-23]']);
+  assert.deepEqual(installedIds(twice),['jmnedict']);
+  assert.deepEqual(repairableDictionaries(twice).map(d=>d.id),['jitendex']);
+});
 test('only suggested dictionaries are offered for automatic repair',()=>{
   const {repairableDictionaries}=require('../setup.cjs');
   const zero={terms:{total:0},termMeta:{total:0},kanji:{total:0},kanjiMeta:{total:0},tagMeta:{total:0},media:{total:0}};

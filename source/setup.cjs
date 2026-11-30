@@ -12,10 +12,12 @@ const suggestedDictionaries=[
   {id:'jiten-youtube',title:'Jiten (YouTube)',kind:'frequency',size:'5 MB',url:'https://api.jiten.moe/api/frequency-list/download?mediaType=YouTube',match:/^(Jiten \(YouTube\)|Youtube)$/i},
   {id:'jiten-drama',title:'Jiten (Drama)',kind:'frequency',size:'5 MB',url:'https://api.jiten.moe/api/frequency-list/download?mediaType=Drama',match:/^Jiten \(Drama\)$/i},
 ];
-// A dictionary whose import was interrupted (listed, no entries) or failed partway (importSuccess false)
-// must be imported again.
+// A dictionary whose import was interrupted (listed, no entries), failed partway (importSuccess false) or ran
+// twice at once (same title listed twice: every word would show twice) must be imported again.
 function emptyDictionaries(dictionaries){
-  return (dictionaries||[]).filter(d=>d.importSuccess===false||(d.counts&&Object.values(d.counts).every(c=>!c?.total)));
+  const list=dictionaries||[],seen=new Map();
+  for(const d of list)seen.set(d.title,(seen.get(d.title)||0)+1);
+  return list.filter(d=>d.importSuccess===false||seen.get(d.title)>1||(d.counts&&Object.values(d.counts).every(c=>!c?.total)));
 }
 // The broken dictionaries that setup knows how to download again.
 function repairableDictionaries(dictionaries){
