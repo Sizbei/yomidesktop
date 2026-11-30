@@ -146,3 +146,13 @@ test('killChild sends no SIGKILL once the child exited',async()=>{
   await tick(50);
   assert.deepEqual(c.signals,['SIGTERM']);
 });
+
+test('a pause reported after its resume was sent does not ask for a second resume',()=>{
+  const {video,resumes}=setup();
+  video.popupShown(42);video.popupHidden();  // resume sent while the helper is still pausing
+  video.helperEvent({kind:'media-paused',paused:X});  // the pause finishes; the queued resume will undo it
+  video.keyDown();video.keyUp();
+  assert.equal(resumes().length,1);
+  video.popupShown(42);video.popupHidden();  // a later popup pauses and resumes as usual
+  assert.equal(resumes().length,2);
+});

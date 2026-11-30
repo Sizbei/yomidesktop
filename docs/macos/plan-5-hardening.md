@@ -39,7 +39,7 @@ B1. **A media-key pause that was not confirmed is still undone on resume** (swif
 
 B2. **A pause that ends in nothing clears the request** (electron E3, safety S1, R2-4). When `media-paused` arrives with `paused:null` while the popup is closed and the key is not held, `main.cjs` clears `videoPauseAsked` (while a popup is open, a pause for it may still be queued, so the request stays). No second resume is sent when the popup closed during the wait: the helper's queued `resume` already uses `paused ?? known`.
 
-B3. **`mediaKeyMissed` only counts apps that stopped** (swift m4). Today any change in the set of other playing apps undoes a correct press. Count it as a miss only when an app that was playing before stopped.
+B3. **`mediaKeyMissed`** (swift m4). As built: the media key is only used when no other app plays, so the only miss is another app starting (a paused player woken by the key) within 0.6 s; that is pressed again. An app stopping is not counted. (The first draft counted only apps that stopped, which turned the check off.)
 
 B4. **The helper flushes before exit, and a stuck helper is killed** (swift M4, electron E5, R2-6, R2-7). The helper drains `outQueue` after `Media.queue.sync {}` on stdin EOF and SIGTERM. In `main.cjs`:
 - `stopNative(child)` closes stdin (the helper finishes queued commands, including a just-sent `resume`, then exits); if that child object has not exited 3 s later it gets SIGKILL. One-off timeout bound to that child, cleared on its exit; nothing is done when `child.exitCode!==null`.

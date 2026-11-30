@@ -45,12 +45,11 @@ The helper reads these commands from stdin: `{pids,enabled,extent,ocr,scanKey}`,
 ## Native helper design (Swift, single file, AppKit + ApplicationServices + Vision + ScreenCaptureKit)
 
 1. **Permissions.** At startup it only checks `AXIsProcessTrusted()` and `CGPreflightScreenCaptureAccess()`, with no prompt. The Accessibility prompt (`AXIsProcessTrustedWithOptions` with the prompt option) is shown only when the app sends `{requestPermission:'accessibility'}` from the setup wizard. Without Accessibility it cannot read text or use the event tap. It emits `permissions` at startup, on window focus, after a request, and when a capture shows the grant changed; there is no timer. Once Accessibility is granted it installs the tap with no restart. Screen Recording is requested with `CGRequestScreenCaptureAccess()` the first time OCR runs, not at startup.
-2. **Input.** A listen-only `CGEventTap` (`.cgSessionEventTap`, `.listenOnly`) on `flagsChanged`, `keyDown`, `keyUp`, `leftMouseDown`, `otherMouseDown/Up` and `mouseMoved/…Dragged`. It never modifies or swallows an event, and it records nothing typed: only the scan key and Esc are matched. Scan key mapping from the Windows VK codes `main.cjs` already sends:
+2. **Input.** An `NSEvent` global monitor (`addGlobalMonitorForEvents`) on `flagsChanged`, `keyDown`, `keyUp`, mouse buttons and mouse moves/drags. It never modifies or swallows an event, and it records nothing typed: only the scan key and Esc are matched. Scan key mapping from the Windows VK codes `main.cjs` already sends:
    - `0x10` Shift → `.maskShift`, `0x11` Ctrl → `.maskControl`, `0x12` Alt → `.maskAlternate` (shown to the user as Option).
    - `0x04` middle → mouse button 2, `0x05`/`0x06` side buttons → mouse buttons 3/4.
-   - Other VK codes (F1–F12, letters, digits) go through a fixed VK→macOS keycode table. An unknown code falls back to Shift.
+   - Other VK codes (F1–F12, letters, digits) go through a fixed VK→macOS keycode table. An unknown code never scans. `0x14` Caps Lock counts one press per lock toggle (one lookup at the pointer; it is never "held").
    - A modifier counts as "pressed" only on a clean edge (modifier goes down while no other key is held), so Shift+typing does not trigger a lookup. This matches the Windows "tap" semantics.
-   - If the tap is disabled by timeout or user input (`tapDisabledByTimeout`), it is re-enabled at once.
 3. **Lookup (direct text).** On the scan-key edge, and on each new pointer point while the key is held:
    - `AXUIElementCopyElementAtPosition(systemWide, x, y)`, with a 150 ms messaging timeout (`AXUIElementSetMessagingTimeout`).
    - Walk from that element up through at most 4 parents. On each, try `AXRangeForPosition` (parameterized) → a range at the pointer. Then `AXStringForRange` reads up to `extent` UTF-16 units before and after, which gives `text`/`offset`/`query`, and `AXBoundsForRange` on the 1-char range gives `rect` (converted from AX's top-left global coordinates, so no flip is needed).
@@ -121,7 +120,7 @@ The helper reads these commands from stdin: `{pids,enabled,extent,ocr,scanKey}`,
 - **M7.** The "clean edge" filter is dropped. Every press of the scan key starts a gesture, the same as on Windows.
 - **M8.** Swallowing the mouse scan button is out of scope for v1 (documented).
 - **m1.** A `result` or `ocrPoint` is dropped unless its sequence is still the newest.
-- **m2.** `AXManualAccessibility` is set once per pid, followed by a single retry 250 ms later. `AXEnhancedUserInterface` is never set.
+- **m2.** `AXManualAccessibility` is set once per pid, followed by a single retry 250 ms later. Chromium browsers ignore it, so for them `AXEnhancedUserInterface` is set instead and switched back off when the helper exits (`restoreApps`).
 - **m3.** The packager runs with `asar:false`. `app.on('activate')` reopens the main window. Using Ctrl as the scan key turns clicks into right-clicks; this is documented.
 - **m4.** `selfInstall.target()` is not called on darwin.
 
@@ -137,8 +136,10 @@ through `{requestPermission:'accessibility'|'screen'}`, which also adds YomiDesk
 Setting `pauseVideo` (on by default). When the popup opens over an app that is playing sound (Core Audio's process
 list, macOS 14.4+), the helper pauses it: Space sent to that app for known players (Stremio, IINA, VLC, QuickTime,
 mpv, Infuse, Movist), otherwise the play/pause media key, used only when that app is the only one playing (so
-background music is never toggled) and pressed again if another app started or stopped. It resumes when the popup is
-closed and the scan key is up, only what it paused, only while that app is still silent. main.cjs keeps what is paused
+background music is never toggled) and pressed again if another app started within 0.6 s (the key reached a paused player). If the app still plays after
+the media key (browsers play every tab through one process), the pause is kept as unconfirmed. It resumes when the
+popup is closed and the scan key is up, only what it paused: a confirmed pause only while that app is still silent, an
+unconfirmed one with a second press that puts back whatever the first one toggled. main.cjs keeps what is paused
 (`media-paused`), so a restarted helper or quitting the app still resumes it. Electron's own media-key handling is off,
 so pronunciation audio in the popup never takes the play/pause key. Nothing runs while idle: the 100 ms checks only
 follow a key the helper sent, for at most ~2 s.

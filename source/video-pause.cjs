@@ -5,14 +5,15 @@
 // send(cmd) writes a command to the helper and returns whether it was written; enabled() covers macOS and the preference.
 function create({send,enabled}){
   let asked=false,paused=null,popupOpen=false,keyHeld=false;  // paused: what the helper reports as paused
+  let resumeSent=false;  // a resume is queued in the helper after the pause it answers
   function resume(){
     if(!asked||popupOpen||keyHeld)return false;
     if(!send({media:{action:'resume',known:paused}}))return false;  // not written: kept for the next helper
-    asked=false;return true;
+    asked=false;resumeSent=true;return true;
   }
   return {
     // pid: the app under the word, only when the popup was not already showing.
-    popupShown(pid){popupOpen=true;if(!enabled()||!Number.isInteger(pid)||pid<=0)return;asked=true;send({media:{action:'pause',pid}});},
+    popupShown(pid){popupOpen=true;if(!enabled()||!Number.isInteger(pid)||pid<=0)return;asked=true;resumeSent=false;send({media:{action:'pause',pid}});},
     popupHidden(){popupOpen=false;return resume();},
     keyDown(){keyHeld=true;},
     keyUp(){keyHeld=false;return resume();},
@@ -21,7 +22,8 @@ function create({send,enabled}){
     helperEvent(e){
       if(e?.kind!=='media-paused')return;
       paused=e.paused||null;
-      if(paused)asked=true;else if(!popupOpen&&!keyHeld)asked=false;
+      // A pause reported after its resume was sent is undone by that queued resume: no second one.
+      if(paused){if(!resumeSent)asked=true;}else if(!popupOpen&&!keyHeld)asked=false;
     },
     helperReady(){return resume();},
     helperExited(){keyHeld=false;},

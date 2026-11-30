@@ -577,19 +577,19 @@ enum Media {
     static func pause(pid: pid_t) {
         queue.async {
             guard paused == nil else { return }
-            guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { report("pause", "no app"); return }
+            guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { report("pause", "no app"); announce(); return }
             let before = playing()
-            guard playsApp(bundle, before) else { report("pause", "\(bundle) silent"); return }
+            guard playsApp(bundle, before) else { report("pause", "\(bundle) silent"); announce(); return }
             let method: Method = spacePlayers.contains(bundle) ? .space : .mediaKey
             // The media key goes to the system's "now playing" app: with another app also playing it could be that
             // one (music in the background), so the key is only used when the target is the only app playing.
-            if method == .mediaKey, !others(bundle, before).isEmpty { report("pause", "\(bundle) not the only app playing: left alone"); return }
+            if method == .mediaKey, !others(bundle, before).isEmpty { report("pause", "\(bundle) not the only app playing: left alone"); announce(); return }
             press(method, pid)
             if method == .mediaKey, mediaKeyMissed(bundle, before: before, action: "pause") { return }
             if wait(1.5, until: { !playsApp(bundle, playing()) }) { paused = (pid, bundle, method, true); report("pause", "\(bundle) paused by \(method.rawValue)"); announce() }
             else if method == .mediaKey {
                 paused = (pid, bundle, method, false); report("pause", "\(bundle) still playing after media-key: pressed again on resume"); announce()
-            } else { report("pause", "\(bundle) still playing after \(method.rawValue): not resumed later") }
+            } else { report("pause", "\(bundle) still playing after \(method.rawValue): not resumed later"); announce() }
         }
     }
     /// `known` is what main.cjs kept from an earlier helper (this one restarted while the video was paused).

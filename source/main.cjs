@@ -220,7 +220,7 @@ async function lookup(raw){
 }
 function startNative(){
   if(shuttingDown)return;
-  native=spawn(path.join(__dirname,'native',isMac?'TextProbe-mac':'TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});sendOwnPids();
+  native=spawn(path.join(__dirname,'native',isMac?'TextProbe-mac':'TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});native.stdin.on('error',e=>log('native-stdin-error',errorMessage(e)));sendOwnPids();
   native.on('error',e=>{log('native-error',errorMessage(e));setStatus({native:false,...phase('phase.noReader')});});
   native.stderr.on('data',d=>{if(process.env.YOMIDESKTOP_DEBUG)for(const line of String(d).trim().split('\n'))log('native-debug',line);});
   const lines=readline.createInterface({input:native.stdout});
