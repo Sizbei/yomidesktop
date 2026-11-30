@@ -4,5 +4,15 @@
   "version": "2.5.1",
   "main": "main.cjs",
   "license": "GPL-3.0-or-later",
-  "description": "Dizionario desktop con testo diretto, OCR locale e motore Yomitan"
+  "description": "Dizionario desktop con testo diretto, OCR locale e motore Yomitan",
+  "scripts": {
+    "build:mac-native": "sh native/mac/build.sh",
+    "start": "electron .",
+    "test": "node --test tests/core.test.cjs tests/popup-session.test.cjs tests/mac-ocr.test.cjs",
+    "package:mac": "sh native/mac/package.sh"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.2.3"
+  }
 }

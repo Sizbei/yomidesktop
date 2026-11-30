@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// macOS reader for YomiDesktop. Speaks the same JSON-lines protocol (protocol 1) as native/TextProbe.exe:
+// events on stdout, commands on stdin. Reads the character under the pointer with the Accessibility API,
+// falls back to Apple Vision OCR on a screen capture around the pointer. Never records typed keys: only
+// the scan key and Esc are looked at.
+import AppKit
+import ApplicationServices
+import ScreenCaptureKit
+import Vision
+
+// MARK: - Output
+
+let outQueue = DispatchQueue(label: "out")
+func send(_ object: [String: Any]) {
+    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
+    outQueue.async {
+        FileHandle.standardOutput.write(data)
+        FileHandle.standardOutput.write(Data([0x0A]))
+    }
+}
+
+// MARK: - Shared state (touched from main thread, stdin thread and worker)
+
+final class State {
+    private let lock = NSLock()
+    private var _enabled = true, _ocr = true, _extent = 50, _scanKey = 0x10
+    private var _own: Set<pid_t> = [getpid()]
+    func get<T>(_ f: (State) -> T) -> T { lock.lock(); defer { lock.unlock() }; return f(self) }
+    func set(_ f: (State) -> Void) { lock.lock(); f(self); lock.unlock() }
+    var enabled: Bool { get { get { $0._enabled } } set { set { $0._enabled = newValue } } }
+    var ocr: Bool { get { get { $0._ocr } } set { set { $0._ocr = newValue } } }
+    var extent: Int { get { get { $0._extent } } set { set { $0._extent = newValue } } }
+    var scanKey: Int { get { get { $0._scanKey } } set { set { $0._scanKey = newValue } } }
+    var own: Set<pid_t> { get { get { $0._own } } set { set { $0._own = newValue } } }
+}
+let state = State()
+
+// MARK: - Scan key (Windows VK codes from main.cjs → macOS)
+
+enum ScanKey {
+    case modifier(CGEventFlags)
+    case key(UInt16)
+    case mouse(Int)  // CGMouseButton raw value
+}
+let vkToMac: [Int: UInt16] = {
+    var m: [Int: UInt16] = [
+        0x41: 0, 0x53: 1, 0x44: 2, 0x46: 3, 0x48: 4, 0x47: 5, 0x5A: 6, 0x58: 7, 0x43: 8, 0x56: 9, 0x42: 11,
+        0x51: 12, 0x57: 13, 0x45: 14, 0x52: 15, 0x59: 16, 0x54: 17, 0x31: 18, 0x32: 19, 0x33: 20, 0x34: 21,
+        0x36: 22, 0x35: 23, 0x39: 25, 0x37: 26, 0x38: 28, 0x30: 29, 0x4F: 31, 0x55: 32, 0x49: 34, 0x50: 35,
+        0x4C: 37, 0x4A: 38, 0x4B: 40, 0x4E: 45, 0x4D: 46, 0x20: 49, 0x09: 48, 0x08: 51, 0x0D: 36,
+        0xC0: 50, 0xBD: 27, 0xBB: 24, 0xDB: 33, 0xDD: 30, 0xDC: 42, 0xBA: 41, 0xDE: 39, 0xBC: 43, 0xBE: 47, 0xBF: 44,
+        0x25: 123, 0x27: 124, 0x28: 125, 0x26: 126, 0x2E: 117, 0x24: 115, 0x23: 119, 0x21: 116, 0x22: 121,
+    ]
+    let f: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+    for (i, code) in f.enumerated() { m[0x70 + i] = code }  // F1–F20
+    return m
+}()
+func scanKey(_ vk: Int) -> ScanKey {
+    switch vk {
+    case 0x10, 0xA0, 0xA1: return .modifier(.maskShift)
+    case 0x11, 0xA2, 0xA3: return .modifier(.maskControl)
+    case 0x12, 0xA4, 0xA5: return .modifier(.maskAlternate)
+    case 0x5B, 0x5C, 0x5D: return .modifier(.maskCommand)
+    case 0x14: return .modifier(.maskAlphaShift)
+    case 0x04: return .mouse(2)
+    case 0x05: return .mouse(3)
+    case 0x06: return .mouse(4)
+    default: if let code = vkToMac[vk] { return .key(code) }; return .modifier(.maskShift)
+    }
+}
+
+// Keys that are not modifiers are seen through a global key monitor (needs Accessibility).
+final class KeyWatch {
+    private let lock = NSLock()
+    private var down: Set<UInt16> = []
+    private var escapes = 0
+    func handle(_ e: NSEvent) {
+        lock.lock(); defer { lock.unlock() }
+        if e.type == .keyDown {
+            if e.keyCode == 53 { escapes += 1 }
+            down.insert(e.keyCode)
+        } else if e.type == .keyUp { down.remove(e.keyCode) }
+    }
+    func isDown(_ code: UInt16) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return down.contains(code) || CGEventSource.keyState(.combinedSessionState, key: code)
+    }
+    private var escHeld = false
+    /// Esc seen by the key monitor, or by polling (works even when key events are filtered).
+    func takeEscape() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let held = CGEventSource.keyState(.combinedSessionState, key: 53)
+        let e = escapes > 0 || (held && !escHeld); escapes = 0; escHeld = held; return e
+    }
+}
+let keys = KeyWatch()
+
+func isHeld(_ key: ScanKey) -> Bool {
+    switch key {
+    case .modifier(let flag): return CGEventSource.flagsState(.combinedSessionState).contains(flag)
+    case .key(let code): return keys.isDown(code)
+    case .mouse(let b): return CGEventSource.buttonState(.combinedSessionState, button: CGMouseButton(rawValue: UInt32(b))!)
+    }
+}
+
+// MARK: - Accessibility text reader
+
+let systemWide = AXUIElementCreateSystemWide()
+var manualAccessibility: Set<pid_t> = []  // worker queue only
+
+func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+    var v: CFTypeRef?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+}
+func paramAttr(_ e: AXUIElement, _ name: String, _ p: CFTypeRef) -> CFTypeRef? {
+    var v: CFTypeRef?
+    return AXUIElementCopyParameterizedAttributeValue(e, name as CFString, p, &v) == .success ? v : nil
+}
+func axRange(_ v: CFTypeRef?) -> CFRange? {
+    guard let v, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+    var r = CFRange(); return AXValueGetValue(v as! AXValue, .cfRange, &r) ? r : nil
+}
+func axRect(_ v: CFTypeRef?) -> CGRect? {
+    guard let v, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+    var r = CGRect.zero; return AXValueGetValue(v as! AXValue, .cgRect, &r) ? r : nil
+}
+func rangeValue(_ loc: Int, _ len: Int) -> AXValue { var r = CFRange(location: loc, length: len); return AXValueCreate(.cfRange, &r)! }
+
+func appName(_ pid: pid_t) -> String { NSRunningApplication(processIdentifier: pid)?.localizedName ?? "App" }
+func windowTitle(_ e: AXUIElement) -> String {
+    if let w = attr(e, kAXWindowAttribute), let t = attr(w as! AXUIElement, kAXTitleAttribute) as? String, !t.isEmpty { return t }
+    return ""
+}
+func rectDict(_ r: CGRect) -> [String: Double] { ["x": r.minX, "y": r.minY, "width": r.width, "height": r.height] }
+
+enum Direct { case text([String: Any]), unsupported(pid_t), none }
+
+func elementAt(_ p: CGPoint) -> AXUIElement? {
+    var el: AXUIElement?
+    return AXUIElementCopyElementAtPosition(systemWide, Float(p.x), Float(p.y), &el) == .success ? el : nil
+}
+
+func readDirect(_ p: CGPoint, extent: Int, own: Set<pid_t>) -> Direct {
+    guard var el = elementAt(p) else { return .none }
+    var pid: pid_t = 0; AXUIElementGetPid(el, &pid)
+    if own.contains(pid) { return .none }
+    // Chromium and Electron apps build their accessibility tree only when asked to.
+    if !manualAccessibility.contains(pid) {
+        manualAccessibility.insert(pid)
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        if AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
+            usleep(250_000)  // the tree is built asynchronously
+            if let again = elementAt(p) { el = again }
+        }
+    }
+    var point = p
+    let pos = AXValueCreate(.cgPoint, &point)!
+    // Web content (WebKit, Chromium): text markers span text nodes, so ruby and inline markup keep the sentence.
+    if let hit = markerText(el, pos: pos, point: p, extent: extent, pid: pid) { return .text(hit) }
+    var current: AXUIElement? = el
+    for _ in 0..<5 {
+        guard let e = current else { break }
+        if let hit = textAt(e, pos: pos, point: p, extent: extent, pid: pid) { return .text(hit) }
+        current = attr(e, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    return .unsupported(pid)
+}
+
+func markerText(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid: pid_t) -> [String: Any]? {
+    guard let marker = paramAttr(e, "AXTextMarkerForPosition", pos) else { return nil }
+    func step(_ m: CFTypeRef, _ name: String) -> CFTypeRef? { paramAttr(e, name, m) }
+    func range(_ a: CFTypeRef, _ b: CFTypeRef) -> CFTypeRef? { paramAttr(e, "AXTextMarkerRangeForUnorderedTextMarkers", [a, b] as CFArray) }
+    func string(_ r: CFTypeRef?) -> String? { r.flatMap { paramAttr(e, "AXStringForTextMarkerRange", $0) as? String } }
+    let steps = min(extent, 64)
+    var start = marker, end = marker
+    for _ in 0..<steps { guard let m = step(start, "AXPreviousTextMarkerForTextMarker") else { break }; start = m }
+    for _ in 0..<(steps + 1) { guard let m = step(end, "AXNextTextMarkerForTextMarker") else { break }; end = m }
+    guard let next = step(marker, "AXNextTextMarkerForTextMarker"),
+          let text = string(range(start, end)), let prefix = string(range(start, marker)) else { return nil }
+    let utf16 = Array(text.utf16), offset = prefix.utf16.count
+    guard offset < utf16.count else { return nil }
+    let rect = axRect(range(marker, next).flatMap { paramAttr(e, "AXBoundsForTextMarkerRange", $0) }).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+    if let r = rect, !r.insetBy(dx: -8, dy: -8).contains(point) { return nil }
+    var hit: [String: Any] = ["kind": "text", "text": text, "offset": offset,
+                              "query": String(decoding: utf16[offset...], as: UTF16.self), "x": point.x, "y": point.y,
+                              "source": appName(pid), "title": windowTitle(e), "pid": pid, "hwnd": 0,
+                              "provider": "AXTextMarker"]
+    if let r = rect { hit["rect"] = rectDict(r) }
+    return hit
+}
+
+func textAt(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid: pid_t) -> [String: Any]? {
+    guard let range = axRange(paramAttr(e, "AXRangeForPosition", pos)), range.location >= 0 else { return nil }
+    let count = (attr(e, kAXNumberOfCharactersAttribute) as? Int) ?? Int.max
+    let loc = min(range.location, max(0, count - 1))
+    let start = max(0, loc - extent), end = min(count, loc + extent + 1)
+    guard end > start, let text = paramAttr(e, "AXStringForRange", rangeValue(start, end - start)) as? String else { return nil }
+    let utf16 = Array(text.utf16)
+    let offset = loc - start
+    guard offset >= 0, offset < utf16.count else { return nil }
+    // The character's own box; some apps answer with an empty rect, then the pointer stands in.
+    let rect = axRect(paramAttr(e, "AXBoundsForRange", rangeValue(loc, 1))).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+    // Reject hits whose character box is far from the pointer (stale ranges at the end of a line).
+    if let r = rect, r.insetBy(dx: -8, dy: -8).contains(point) == false { return nil }
+    let query = String(decoding: utf16[offset...], as: UTF16.self)
+    var hit: [String: Any] = ["kind": "text", "text": text, "offset": offset, "query": query, "x": point.x, "y": point.y,
+                              "source": appName(pid), "title": windowTitle(e), "pid": pid, "hwnd": 0,
+                              "provider": "AXRangeForPosition"]
+    if let r = rect { hit["rect"] = rectDict(r) }
+    return hit
+}
+
+// MARK: - OCR (ScreenCaptureKit + Vision)
+
+let captureSize = CGSize(width: 1000, height: 480)
+var screenRequested = false
+
+func displayFor(_ p: CGPoint) -> (CGDirectDisplayID, CGRect)? {
+    var id: CGDirectDisplayID = 0, n: UInt32 = 0
+    guard CGGetDisplaysWithPoint(p, 1, &id, &n) == .success, n > 0 else { return nil }
+    return (id, CGDisplayBounds(id))
+}
+
+func capture(around p: CGPoint, own: Set<pid_t>) -> (CGImage, CGRect)? {
+    guard let (display, bounds) = displayFor(p) else { return nil }
+    let w = min(captureSize.width, bounds.width), h = min(captureSize.height, bounds.height)
+    let x = min(max(p.x - w / 2, bounds.minX), bounds.maxX - w), y = min(max(p.y - h / 2, bounds.minY), bounds.maxY - h)
+    let region = CGRect(x: x, y: y, width: w, height: h)
+    let done = DispatchSemaphore(value: 0)
+    var image: CGImage?
+    Task {
+        defer { done.signal() }
+        let content: SCShareableContent
+        do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+        catch { denied = true; return }  // no Screen Recording grant (preflight caches until relaunch, so ask SCK)
+        guard let scDisplay = content.displays.first(where: { $0.displayID == display }) else { return }
+        let ours = content.applications.filter { own.contains($0.processID) }
+        let filter = SCContentFilter(display: scDisplay, excludingApplications: ours, exceptingWindows: [])
+        let config = SCStreamConfiguration()
+        let scale = CGFloat(filter.pointPixelScale)
+        config.sourceRect = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+        config.width = Int(region.width * scale); config.height = Int(region.height * scale)
+        config.showsCursor = false
+        image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    }
+    guard done.wait(timeout: .now() + 3) == .success, let image else { return nil }
+    return (image, region)
+}
+var denied = false  // worker thread only
+
+struct OcrHit { let text: String; let offset: Int; let rect: CGRect; let confidence: Float }
+
+/// Finds the recognised character under `p`. `region` maps the image onto global points (top-left origin).
+func recognise(_ image: CGImage, region: CGRect, at p: CGPoint) -> OcrHit? {
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["ja-JP", "en-US"]
+    request.usesLanguageCorrection = false
+    try? VNImageRequestHandler(cgImage: image).perform([request])
+    func toGlobal(_ b: CGRect) -> CGRect {
+        CGRect(x: region.minX + b.minX * region.width, y: region.minY + (1 - b.maxY) * region.height,
+               width: b.width * region.width, height: b.height * region.height)
+    }
+    func distance(_ r: CGRect) -> CGFloat {
+        let dx = max(r.minX - p.x, 0, p.x - r.maxX), dy = max(r.minY - p.y, 0, p.y - r.maxY)
+        return (dx * dx + dy * dy).squareRoot()
+    }
+    let lines = (request.results ?? []).compactMap { o -> (VNRecognizedText, CGRect)? in
+        guard let c = o.topCandidates(1).first else { return nil }
+        return (c, toGlobal(o.boundingBox))
+    }
+    guard let (line, lineRect) = lines.filter({ distance($0.1) <= 24 }).min(by: { distance($0.1) < distance($1.1) }) else { return nil }
+    let s = line.string
+    var best: (index: String.Index, rect: CGRect, d: CGFloat)?
+    var i = s.startIndex
+    while i < s.endIndex {
+        let next = s.index(after: i)
+        if !s[i].isWhitespace, let box = try? line.boundingBox(for: i..<next)?.boundingBox, box.width > 0 {
+            let r = toGlobal(box), d = distance(r)
+            if best == nil || d < best!.d { best = (i, r, d) }
+        }
+        i = next
+    }
+    guard var best else { return nil }
+    // Some lines come back with the whole-line box for every character: interpolate along the line instead.
+    let chars = Array(s.indices)
+    if chars.count > 1, best.rect.width >= lineRect.width * 0.9, best.rect.height >= lineRect.height * 0.9 {
+        let vertical = lineRect.height > lineRect.width * 1.5
+        let t = vertical ? (p.y - lineRect.minY) / lineRect.height : (p.x - lineRect.minX) / lineRect.width
+        let i = min(chars.count - 1, max(0, Int(t * CGFloat(chars.count))))
+        let n = CGFloat(chars.count)
+        let r = vertical
+            ? CGRect(x: lineRect.minX, y: lineRect.minY + lineRect.height * CGFloat(i) / n, width: lineRect.width, height: lineRect.height / n)
+            : CGRect(x: lineRect.minX + lineRect.width * CGFloat(i) / n, y: lineRect.minY, width: lineRect.width / n, height: lineRect.height)
+        best = (chars[i], r, 0)
+    }
+    return OcrHit(text: s, offset: s.utf16.distance(from: s.utf16.startIndex, to: best.index.samePosition(in: s.utf16)!),
+                  rect: best.rect, confidence: line.confidence)
+}
+
+func readOcr(_ p: CGPoint, own: Set<pid_t>) -> [String: Any]? {
+    denied = false
+    let shot = capture(around: p, own: own)
+    if denied {
+        if !screenRequested { screenRequested = true; DispatchQueue.main.async { _ = CGRequestScreenCaptureAccess() } }
+        return ["kind": "unsupported", "source": "Screen", "pid": 0, "reason": "no-screen-permission"]
+    }
+    guard let (image, region) = shot, let hit = recognise(image, region: region, at: p) else { return nil }
+    let el = elementAt(p)
+    var pid: pid_t = 0; if let el { AXUIElementGetPid(el, &pid) }
+    let name = pid > 0 ? appName(pid) : "Screen"
+    let title = (el.map(windowTitle) ?? "")
+    return ["kind": "text", "text": hit.text, "offset": hit.offset,
+            "query": String(decoding: Array(hit.text.utf16)[hit.offset...], as: UTF16.self),
+            "x": p.x, "y": p.y, "rect": rectDict(hit.rect), "source": name, "title": (title.isEmpty ? name : title) + " · OCR",
+            "url": "ocr://" + name, "pid": pid, "hwnd": 0, "provider": "OCR.AppleVision",
+            "approximate": true, "confidence": hit.confidence, "capture": "screen"]
+}
+
+// MARK: - Worker: always runs the newest request, drops the ones it replaced
+
+struct Job { let point: CGPoint; let sequence: Int64; let gesture: Int64; let ocrOnly: Bool }
+final class Worker {
+    private let lock = NSLock(), signal = DispatchSemaphore(value: 0)
+    private var pending: Job?
+    private(set) var busy = false
+    private var latest: Int64 = 0
+    func submit(_ job: Job) {
+        lock.lock()
+        // An OCR request from main.cjs counts only for the newest scan (the Windows reader does the same).
+        if job.ocrOnly && job.sequence != latest { lock.unlock(); return }
+        latest = job.sequence; pending = job
+        lock.unlock(); signal.signal()
+    }
+    func isLatest(_ s: Int64) -> Bool { lock.lock(); defer { lock.unlock() }; return s == latest }
+    func start() {
+        Thread {
+            while true {
+                self.signal.wait()
+                self.lock.lock(); let job = self.pending; self.pending = nil; self.lock.unlock()
+                guard let job else { continue }
+                self.busy = true
+                let data = lookup(job)
+                if self.isLatest(job.sequence) { send(["kind": "result", "sequence": job.sequence, "gesture": job.gesture, "data": data ?? NSNull()]) }
+                self.busy = false
+            }
+        }.start()
+    }
+}
+let worker = Worker()
+
+func lookup(_ job: Job) -> Any? {
+    let own = state.own, ocrOn = state.ocr
+    if !job.ocrOnly {
+        switch readDirect(job.point, extent: state.extent, own: own) {
+        case .text(let hit): return hit
+        case .unsupported(let pid):
+            if ocrOn, let hit = readOcr(job.point, own: own) { return hit }
+            return ["kind": "unsupported", "source": appName(pid), "pid": pid, "reason": "no-character-provider"]
+        case .none:
+            break
+        }
+    }
+    return ocrOn ? readOcr(job.point, own: own) : nil
+}
+
+// MARK: - stdin commands
+
+func readCommands() {
+    Thread {
+        while let line = readLine() {
+            guard let d = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+            if let pids = d["pids"] as? [Int] { state.own = Set(pids.map { pid_t($0) }).union([getpid()]) }
+            if let e = d["enabled"] as? Bool { state.enabled = e }
+            if let x = d["extent"] as? Int, x > 0 { state.extent = min(x, 400) }
+            if let o = d["ocr"] as? Bool { state.ocr = o }
+            if let k = d["scanKey"] as? Int, k >= 0x04, k <= 0xFE, k != 0x07, k != 0x1B { state.scanKey = k }
+            if let o = d["ocrPoint"] as? [String: Any], let x = o["x"] as? Double, let y = o["y"] as? Double {
+                worker.submit(Job(point: CGPoint(x: x, y: y), sequence: (o["sequence"] as? Int64) ?? 0,
+                                  gesture: (o["gesture"] as? Int64) ?? 0, ocrOnly: true))
+            }
+            if d["raiseApp"] as? String == "anki" {
+                DispatchQueue.main.async {
+                    let app = NSRunningApplication.runningApplications(withBundleIdentifier: "net.ankiweb.dtop").first
+                        ?? NSWorkspace.shared.runningApplications.first { $0.localizedName == "Anki" }
+                    send(["kind": "raise-app", "result": app?.activate() == true ? "ok" : "not-running"])
+                }
+            }
+            if let w = d["ownerWindow"] { send(["kind": "owner-attached", "window": w, "ok": false]) }
+        }
+        exit(0)  // main.cjs closed the pipe
+    }.start()
+}
+
+// MARK: - Debug CLI
+
+func cli() -> Bool {
+    let a = CommandLine.arguments
+    func exit(_ code: Int32) -> Never { fflush(stdout); Darwin.exit(code) }
+    if a.count == 5, a[1] == "--ocr-image", let x = Double(a[3]), let y = Double(a[4]) {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: a[2]) as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { print("{\"error\":\"image\"}"); exit(1) }
+        let region = CGRect(x: 0, y: 0, width: img.width, height: img.height)
+        if let hit = recognise(img, region: region, at: CGPoint(x: x, y: y)) {
+            let q = String(decoding: Array(hit.text.utf16)[hit.offset...], as: UTF16.self)
+            let out: [String: Any] = ["text": hit.text, "offset": hit.offset, "query": q, "rect": rectDict(hit.rect)]
+            print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+        } else { print("null") }
+        exit(0)
+    }
+    if a.count == 4, a[1] == "--point", let x = Double(a[2]), let y = Double(a[3]) {
+        let data = lookup(Job(point: CGPoint(x: x, y: y), sequence: 0, gesture: 0, ocrOnly: false))
+        print(String(data: try! JSONSerialization.data(withJSONObject: data ?? NSNull(), options: [.fragmentsAllowed]), encoding: .utf8)!)
+        exit(0)
+    }
+    if a.count == 2, a[1] == "--status" {
+        print("{\"accessibility\":\(AXIsProcessTrusted()),\"screen\":\(CGPreflightScreenCaptureAccess())}")
+        exit(0)
+    }
+    return false
+}
+
+// MARK: - Main loop (polling, like the Windows reader's fallback path)
+
+func pointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+
+final class Probe {
+    var gesture: Int64 = 0, sequence: Int64 = 0
+    var previousHeld = false, previousMouse = false
+    var last = CGPoint(x: -1e9, y: 0), lastScan = CGPoint(x: -1e9, y: 0)
+    var lastMove = Date.distantPast, lastHeart = Date.distantPast, lastPerm = Date.distantPast
+    var perms = (ax: false, screen: false, input: false), monitorsInstalled = false, permsSent = false
+
+    func installMonitors() {
+        guard !monitorsInstalled, AXIsProcessTrusted() else { return }
+        monitorsInstalled = true
+        NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp]) { keys.handle($0) }
+        send(["kind": "shortcut-hook", "ok": true])
+    }
+
+    func tick() {
+        let now = Date()
+        if now.timeIntervalSince(lastPerm) > 2 {
+            lastPerm = now
+            let p = (ax: AXIsProcessTrusted(), screen: CGPreflightScreenCaptureAccess(), input: CGPreflightListenEventAccess())
+            if p != perms || !permsSent {
+                perms = p; permsSent = true
+                send(["kind": "permissions", "accessibility": p.ax, "screen": p.screen, "inputMonitoring": p.input])
+            }
+            installMonitors()
+        }
+        let p = pointer()
+        if p != last, now.timeIntervalSince(lastMove) >= 0.016 {
+            send(["kind": "pointer-move", "x": p.x, "y": p.y]); last = p; lastMove = now
+        }
+        let mouse = CGEventSource.buttonState(.combinedSessionState, button: .left)
+        if mouse && !previousMouse { send(["kind": "pointer-down", "x": p.x, "y": p.y]) }
+        previousMouse = mouse
+        if keys.takeEscape() { send(["kind": "escape"]) }
+
+        let enabled = state.enabled
+        let held = enabled && perms.ax && isHeld(scanKey(state.scanKey))
+        if held && !previousHeld { gesture += 1; send(["kind": "shift-down", "gesture": gesture, "x": p.x, "y": p.y]) }
+        if held && (!previousHeld || p != lastScan) {
+            sequence += 1
+            let el = elementAt(p); var pid: pid_t = 0; if let el { AXUIElementGetPid(el, &pid) }
+            send(["kind": "cursor", "x": p.x, "y": p.y, "pid": pid, "hwnd": 0, "shift": true,
+                  "sequence": sequence, "gesture": gesture, "delegated": false])
+            worker.submit(Job(point: p, sequence: sequence, gesture: gesture, ocrOnly: false))
+            lastScan = p
+        }
+        if !held && previousHeld { send(["kind": "shift-up", "gesture": gesture]) }
+        previousHeld = held
+        if now.timeIntervalSince(lastHeart) > 1 { send(["kind": "heartbeat", "busy": worker.busy]); lastHeart = now }
+    }
+}
+
+if cli() { exit(0) }
+signal(SIGPIPE, SIG_IGN)
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+AXUIElementSetMessagingTimeout(systemWide, 0.15)
+_ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+let probe = Probe()
+readCommands()
+worker.start()
+send(["kind": "ready", "protocol": 1])
+DispatchQueue.global().async {
+    let ok = (try? VNRecognizeTextRequest().supportedRecognitionLanguages().contains("ja-JP")) ?? false
+    send(["kind": "ocr-ready", "available": ok, "language": "ja"])
+}
+NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+    if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+        send(["kind": "foreground", "pid": a.processIdentifier, "hwnd": 0])
+    }
+}
+Timer.scheduledTimer(withTimeInterval: 0.025, repeats: true) { _ in probe.tick() }
+app.run()

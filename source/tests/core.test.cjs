@@ -25,7 +25,8 @@ test('suggested dictionaries are recognised by title, including older names',()=
   assert.equal(suggestedDictionaries.length,8);assert(suggestedDictionaries.every(d=>/^https:\/\//.test(d.url)));
   assert.deepEqual(installedIds([{title:'Jitendex.org [2026-04-04]'},{title:'JPDBv2㋕'},{title:'Youtube'},{title:'Jiten'},{title:'Jiten (Drama)'}]).sort(),['jiten','jiten-drama','jiten-youtube','jitendex','jpdb']);
 });
-test('VLC setup: module folder per architecture, vlcrc filter and token, old folders replaced',()=>{
+// VLC integration is Windows-only (PE headers, VLC_PLUGIN_PATH); not ported to macOS.
+test('VLC setup: module folder per architecture, vlcrc filter and token, old folders replaced',{skip:process.platform!=='win32'},()=>{
   const vlc=require('../vlc-setup.cjs');const path=require('node:path');
   assert.equal(vlc.exeArch(process.execPath),process.arch==='ia32'?'x86':'x64');
   assert.equal(vlc.exeArch(__filename),null);

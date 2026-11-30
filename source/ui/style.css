@@ -18,6 +18,9 @@ p{color:#aab3c3;line-height:1.55;margin:8px 0 0}
 #status{font-size:12px;color:#98dbba;margin-top:10px}
 #status:empty{display:none}
 #status.error{color:#ffb5a9}
+#mac-perms{margin-top:12px;font-size:12px;color:#ffd7a8}
+#mac-perms p{margin:0 0 8px}
+#mac-perms button[hidden]{display:none}
 .section-title{display:flex;align-items:center;justify-content:space-between;gap:12px}
 h3{display:flex;align-items:center;gap:9px;font-size:14px;margin:0}
 .icon{width:22px;height:22px;flex:none}

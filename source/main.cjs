@@ -9,7 +9,9 @@ const {PopupSession}=require('./popup-session.cjs');
 const I18N=require('./ui/i18n.js');
 const selfInstall=require('./install.cjs');
 const root=process.env.YOMIDESKTOP_ROOT||(app.isPackaged?path.dirname(process.execPath):path.resolve(__dirname,'..'));
-const data=process.env.YOMIDESKTOP_DATA||path.join(root,'data');fs.mkdirSync(data,{recursive:true});
+const isMac=process.platform==='darwin';
+// macOS: never write inside the signed .app bundle (breaks the seal and the permission grants).
+const data=process.env.YOMIDESKTOP_DATA||(isMac&&app.isPackaged?path.join(app.getPath('appData'),'YomiDesktop'):path.join(root,'data'));fs.mkdirSync(data,{recursive:true});
 app.setName('YomiDesktop');app.setPath('userData',path.join(data,'profile'));
 const testMode=process.argv.includes('--self-test');
 let preferences={language:'en',scanKey:'shift',enabled:true,ocrEnabled:true,ankiServer:'http://127.0.0.1:8765',ankiKey:'',ankiDeck:'Yomitan',startAtLogin:false};
@@ -18,7 +20,7 @@ const hadPreferences=fs.existsSync(preferencesFile);
 try{preferences={...preferences,...JSON.parse(fs.readFileSync(preferencesFile,'utf8'))};}catch{}
 // Existing installs skip the setup wizard; a fresh install opens it.
 if(preferences.setupDone===undefined)preferences.setupDone=hadPreferences&&Boolean(preferences.ankiPrepared||fs.existsSync(path.join(data,'dictionary-import.json')));
-const scanKeys={shift:{code:0x10,label:'Shift',yomitan:'shift'},ctrl:{code:0x11,label:'Ctrl',yomitan:'ctrl'},alt:{code:0x12,label:'Alt',yomitan:'alt'}};
+const scanKeys={shift:{code:0x10,label:'Shift',yomitan:'shift'},ctrl:{code:0x11,label:isMac?'Control':'Ctrl',yomitan:'ctrl'},alt:{code:0x12,label:isMac?'Option':'Alt',yomitan:'alt'}};
 const scanKey=()=>preferences.scanKey==='custom'&&preferences.customKey?{code:preferences.customKey.code,label:preferences.customKey.label,yomitan:null}:scanKeys[preferences.scanKey]||scanKeys.shift;
 const t=(key,vars)=>I18N.translator(preferences.language)(key,vars);
 const ankiText=key=>t(key||(preferences.ankiPrepared?'anki.prepared':'anki.todo'));
@@ -69,7 +71,7 @@ function grayIcon(image){
 }
 function toggleEnabled(value){preferences.enabled=Boolean(value);savePrefs();if(native?.stdin.writable)native.stdin.write(JSON.stringify({enabled:preferences.enabled})+'\n');setStatus({enabled:preferences.enabled});if(!value)hidePopup();}
 function createTray(){
-  const on=nativeImage.createFromPath(path.join(__dirname,'extension','images','icon32.png'));trayIcons={on,off:grayIcon(on)};
+  const icon=nativeImage.createFromPath(path.join(__dirname,'extension','images','icon32.png'));const on=isMac?icon.resize({width:18,height:18}):icon;trayIcons={on,off:grayIcon(on)};
   tray=new Tray(preferences.enabled?on:trayIcons.off);tray.on('double-click',()=>mainWindow.show());refreshTray();
 }
 function openEnginePage(url){const w=new BrowserWindow(windowOptions({width:1000,height:780,title:t('window.options'),autoHideMenuBar:true}));safeWeb(w);w.on('page-title-updated',e=>e.preventDefault());w.loadURL(url).then(()=>w.show());w.webContents.on('did-finish-load',sendOwnPids);}
@@ -120,14 +122,18 @@ async function startEngine(){
   const options=await bridge('options');const current=options.profiles[options.profileCurrent].options;
   popupSize={width:Math.max(300,Math.round(current.general.popupWidth*current.general.popupScalingFactor)),height:Math.max(200,Math.round(current.general.popupHeight*current.general.popupScalingFactor))};scanLength=current.scanning.length;contextExtent=current.sentenceParsing.scanExtent;
   setStatus({dictionariesLoaded:true,dictionaries:await bridge('dictionaries'),...readyPhase()});
-  popup=new BrowserWindow(windowOptions({width:popupSize.width,height:popupSize.height,frame:false,alwaysOnTop:true,skipTaskbar:true,resizable:true,minWidth:280,minHeight:180,hasShadow:true,focusable:false}));safeWeb(popup);
+  popup=new BrowserWindow(windowOptions({width:popupSize.width,height:popupSize.height,frame:false,alwaysOnTop:true,skipTaskbar:true,resizable:true,minWidth:280,minHeight:180,hasShadow:true,focusable:false,...(isMac?{type:'panel'}:{})}));safeWeb(popup);
   popup.setAlwaysOnTop(true,'screen-saver');
+  if(isMac)popup.setVisibleOnAllWorkspaces(true,{visibleOnFullScreen:true,skipTransformProcessType:true});
   popup.webContents.on('console-message',(_event,d)=>{if(d.level==='error'||d.level===3)log('popup-error',d.message);});
   await popup.loadURL(`chrome-extension://${extensionId}/desktop/popup.html`);await waitFor(popup,'Boolean(window.yomiDesktop)');popupReady=true;ocrTitle();
   popup.on('resize',()=>{if(popupVisible()){const b=popup.getBounds();popupSize={width:b.width,height:b.height};}});
   popup.on('close',e=>{if(!shuttingDown){e.preventDefault();hidePopup();}});
   engineReady=true;sendOwnPids();
 }
+// Windows reports physical pixels; macOS reports points, which is what Electron uses there.
+const toDip=p=>isMac?{x:p.x,y:p.y}:screen.screenToDipPoint(p);
+const toDipRect=r=>isMac?r:screen.screenToDipRect(null,r);
 function sendOwnPids(){if(!native?.stdin?.writable)return;const pids=[process.pid,...BrowserWindow.getAllWindows().map(w=>w.webContents.getOSProcessId())];native.stdin.write(JSON.stringify({pids,enabled:preferences.enabled,extent:contextExtent,ocr:preferences.ocrEnabled,scanKey:scanKey().code})+'\n');}
 function requestOcr(event){if(!preferences.ocrEnabled||!native?.stdin?.writable||!popupSession.accepts(event))return;native.stdin.write(JSON.stringify({ocrPoint:{x:event.x,y:event.y,sequence:event.sequence,gesture:event.gesture,window:event.hwnd}})+'\n');}
 // A non-activating window (focusable:false, so full-screen games keep the focus) stops receiving
@@ -143,8 +149,8 @@ async function lookup(raw){
   const source=validateSource(raw,scanLength);if(!source)return;
   lastSourcePid=source.pid||0;lastSourceWindow=source.hwnd||0;
   const key=source.source+'\0'+source.text+'\0'+source.offset;
-  const pointer=screen.screenToDipPoint({x:source.x,y:source.y});
-  const anchor=source.rect?screen.screenToDipRect(null,{x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...pointer,width:1,height:1};
+  const pointer=toDip({x:source.x,y:source.y});
+  const anchor=source.rect?toDipRect({x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...pointer,width:1,height:1};
   if(key===lastQueryKey){if(popupVisible()){popupSession.begin(pointer,anchor,source.nativeGesture!==undefined);popupSession.shown(anchor);popup.moveTop();}return;}
   popupSession.begin(pointer,anchor,source.nativeGesture!==undefined);
   const id=++requestId;lastQueryKey=key;const started=Date.now();
@@ -152,8 +158,8 @@ async function lookup(raw){
     const result=await popup.webContents.executeJavaScript(`window.yomiDesktop.lookup(${JSON.stringify(source)})`);
     if(id!==requestId||result.stale)return;
     if(!result.count){hidePopup();return;}
-    const p=screen.screenToDipPoint({x:source.x,y:source.y});
-    const a=source.rect?screen.screenToDipRect(null,{x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...p,width:1,height:1};
+    const p=toDip({x:source.x,y:source.y});
+    const a=source.rect?toDipRect({x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...p,width:1,height:1};
     const area=screen.getDisplayNearestPoint(p).workArea;
     popup.setBounds(placePopup(a,popupSize,area));if(!popup.isVisible())popup.showInactive();popupOpen=true;popup.moveTop();
     popupSession.shown(anchor);
@@ -163,7 +169,7 @@ async function lookup(raw){
 }
 function startNative(){
   if(shuttingDown)return;
-  native=spawn(path.join(__dirname,'native','TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});sendOwnPids();
+  native=spawn(path.join(__dirname,'native',isMac?'TextProbe-mac':'TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});sendOwnPids();
   native.on('error',e=>{log('native-error',errorMessage(e));setStatus({native:false,...phase('phase.noReader')});});
   native.stderr.on('data',()=>{});
   const lines=readline.createInterface({input:native.stdout});
@@ -173,11 +179,11 @@ function startNative(){
       case 'shortcut-hook':log('shortcut-hook',event.ok?'ready':'polling-fallback');break;
       case 'ocr-ready':status.ocrAvailable=Boolean(event.available);setStatus({ocr:ocrText()});log('ocr-ready',event.available?'ja':'unavailable');break;
       case 'shift-down':popupSession.shiftDown(event.gesture);break;
-      case 'pointer-move':popupSession.pointer(screen.screenToDipPoint({x:event.x,y:event.y}));break;
+      case 'pointer-move':popupSession.pointer(toDip({x:event.x,y:event.y}));break;
       case 'owner-attached':{const key=String(event.window),resolve=ownerRequests.get(key);if(resolve){ownerRequests.delete(key);resolve(event.ok);}break;}
       case 'cursor':{
         popupSession.noteScan(event.sequence);if(!popupSession.accepts(event))break;
-        lastCursor={x:event.x,y:event.y};const p=screen.screenToDipPoint(lastCursor);
+        lastCursor={x:event.x,y:event.y};const p=toDip(lastCursor);
         if(popupVisible()&&contained(p,popup.getBounds()))break;
         popupSession.begin(p);
         if(event.delegated)vlcBridge?.cursor(event).then(found=>{if(found===false&&popupSession.accepts(event)){if(preferences.ocrEnabled)requestOcr(event);else popupSession.empty();}}).catch(()=>{if(popupSession.accepts(event)){if(preferences.ocrEnabled)requestOcr(event);else popupSession.empty();}});
@@ -194,9 +200,10 @@ function startNative(){
         break;
       }
       case 'escape':if(popupSession.active||popupVisible())hidePopup();break;
-      case 'pointer-down':if(popupVisible()){if(!contained(screen.screenToDipPoint({x:event.x,y:event.y}),popup.getBounds()))hidePopup();}break;
+      case 'pointer-down':if(popupVisible()){if(!contained(toDip({x:event.x,y:event.y}),popup.getBounds()))hidePopup();}break;
       case 'foreground':if(event.pid!==process.pid&&(event.pid!==lastSourcePid||(lastSourceWindow&&event.hwnd!==lastSourceWindow)))hidePopup();break;
       case 'vlc-windows':vlcBridge?.windows(event.windows);break;
+      case 'permissions':setStatus({permissions:{accessibility:Boolean(event.accessibility),screen:Boolean(event.screen)}});log('permissions',JSON.stringify(event));break;
       case 'heartbeat':if(event.busy){if(!nativeBusySince)nativeBusySince=Date.now();}else nativeBusySince=0;break;
       case 'provider-error':log('provider-error',event.error);break;
       case 'raise-app':log('raise-anki',event.result);break;
@@ -231,13 +238,14 @@ async function handleCommand(event,name,payload={}){
       preferences.ankiServer=server;preferences.ankiKey=key;preferences.ankiDeck=deck;preferences.ankiPrepared=true;preferences.ankiModel=result.model;preferences.ankiAutoMeaning=autoMeaning;preferences.cardsVersion=2;savePrefs();
       await bridge('setOptions',anki.applyMapping(await bridge('options'),server,key,deck,{model:result.model,autoMeaning,notes:t('anki.notes')}));setStatus({anki:t('anki.connectedReady'),ankiKey:'anki.connectedReady'});return result;
     }
+    case 'open-permission':{const pane={accessibility:'Privacy_Accessibility',screen:'Privacy_ScreenCapture'}[payload.pane];if(!isMac||!pane)return false;await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?'+pane);return true;}
     case 'open-video':return vlcBridge?.openVideo();
     // Setup wizard
     case 'setup-info':{
       const installed=engineReady?installedIds(await bridge('dictionaries')):[];
       // Offered only on the first run of a copy that is not in the install folder (the extracted ZIP).
-      const installFolder=await selfInstall.target();
-      const canInstall=!preferences.setupDone&&(app.isPackaged||Boolean(process.env.YOMIDESKTOP_INSTALL_TEST))&&!selfInstall.same(installFolder,root);
+      const installFolder=isMac?root:await selfInstall.target();
+      const canInstall=!isMac&&!preferences.setupDone&&(app.isPackaged||Boolean(process.env.YOMIDESKTOP_INSTALL_TEST))&&!selfInstall.same(installFolder,root);
       return {install:canInstall?{folder:installFolder}:null,justInstalled:process.argv.includes('--just-installed'),scanKey:preferences.scanKey,scanKeyLabel:scanKey().label,language:preferences.language,dictionaries:suggestedDictionaries.map(({url,match,...d})=>({...d,kind:t('kind.'+d.kind),about:t('about.'+d.id),installed:installed.includes(d.id)})),engineReady,ankiServer:preferences.ankiServer,ankiDeck:preferences.ankiDeck,ankiAutoMeaning:Boolean(preferences.ankiAutoMeaning),ankiPrepared:Boolean(preferences.ankiPrepared),startAtLogin:Boolean(preferences.startAtLogin)};
     }
     case 'set-key':{
@@ -310,13 +318,14 @@ else{
   ipcMain.on('desktop:raise-anki',e=>{if(popup?.webContents===e.sender&&native?.stdin?.writable){native.stdin.write(JSON.stringify({raiseApp:'anki'})+'\n');setTimeout(hidePopup,400);}});
   ipcMain.on('desktop:subtitle-hit',(e,payload)=>{if(vlcBridge?.owns(e.sender))lookup(payload);});
   app.on('window-all-closed',()=>{});
+  app.on('activate',()=>mainWindow?.show());
   app.on('before-quit',()=>{shuttingDown=true;popupSession.reset();clearInterval(watchdog);globalShortcut.unregisterAll();vlcBridge?.close();if(native){native.stdin?.end();native.kill();}});
   app.whenReady().then(async()=>{
-    Menu.setApplicationMenu(null);createMain();if(!testMode){createTray();leaveOldLauncher();}
+    Menu.setApplicationMenu(isMac?Menu.buildFromTemplate([{role:'appMenu'},{role:'editMenu'},{role:'windowMenu'}]):null);createMain();if(!testMode){createTray();leaveOldLauncher();}
     try{
       await startEngine();
       if(testMode){await require(process.env.YOMIDESKTOP_INSTALL_SMOKE?'./tests/install-smoke.cjs':process.env.YOMIDESKTOP_SETUP_TEST?'./tests/setup-smoke.cjs':process.env.YOMIDESKTOP_POPUP_BUTTONS?'./tests/popup-buttons.cjs':'./tests/integration.cjs').run({app,engine,popup,popupSession,popupVisible,bridge,lookup,data,root,status,mainWindow});const stale=path.join(data,'self-test-error.txt');if(fs.existsSync(stale))fs.unlinkSync(stale);app.quit();return;}
-      const {VlcBridge}=require('./vlc.cjs');vlcBridge=new VlcBridge({root,data,source:__dirname,createWindow:(opts)=>{const w=new BrowserWindow(windowOptions(opts));safeWeb(w);return w;},attachOwner:(w,target)=>new Promise(resolve=>{if(!native?.stdin?.writable){resolve(false);return;}const hwnd=Number(w.getNativeWindowHandle().readBigUInt64LE(0)),key=String(hwnd);ownerRequests.set(key,resolve);sendOwnPids();native.stdin.write(JSON.stringify({ownerWindow:hwnd,owner:target.hwnd})+'\n');setTimeout(()=>{if(ownerRequests.delete(key))resolve(false);},1500);}),setStatus,lookup,hidePopup,screen,dialog,log});await vlcBridge.start();
+      if(!isMac){const {VlcBridge}=require('./vlc.cjs');vlcBridge=new VlcBridge({root,data,source:__dirname,createWindow:(opts)=>{const w=new BrowserWindow(windowOptions(opts));safeWeb(w);return w;},attachOwner:(w,target)=>new Promise(resolve=>{if(!native?.stdin?.writable){resolve(false);return;}const hwnd=Number(w.getNativeWindowHandle().readBigUInt64LE(0)),key=String(hwnd);ownerRequests.set(key,resolve);sendOwnPids();native.stdin.write(JSON.stringify({ownerWindow:hwnd,owner:target.hwnd})+'\n');setTimeout(()=>{if(ownerRequests.delete(key))resolve(false);},1500);}),setStatus,lookup,hidePopup,screen,dialog,log});await vlcBridge.start();}
       startNative();log('application-ready');watchdog=setInterval(()=>{if(nativeBusySince&&Date.now()-nativeBusySince>7000){log('provider-timeout');nativeBusySince=0;native?.kill();}},1000);
     }catch(e){log('startup-error',e.stack||errorMessage(e));setStatus({phase:errorMessage(e),phaseKey:null,ready:false,error:true});if(testMode){fs.writeFileSync(path.join(data,'self-test-error.txt'),e.stack||String(e));app.exit(1);}else mainWindow.show();}
   });
