@@ -131,3 +131,14 @@ The helper is event-driven: an `NSEvent` global monitor (flagsChanged, key and m
 loop, and permissions are checked only at startup, on window focus and after a request. When the user is idle the
 helper does nothing. Permissions are requested from the UI (setup wizard and main window "macOS permissions" panel)
 through `{requestPermission:'accessibility'|'screen'}`, which also adds YomiDesktop to the Screen Recording list.
+
+## Pause video while looking up (macOS)
+
+Setting `pauseVideo` (on by default). When the popup opens over an app that is playing sound (Core Audio's process
+list, macOS 14.4+), the helper pauses it: Space sent to that app for known players (Stremio, IINA, VLC, QuickTime,
+mpv, Infuse, Movist), otherwise the play/pause media key, used only when that app is the only one playing (so
+background music is never toggled) and pressed again if another app started or stopped. It resumes when the popup is
+closed and the scan key is up, only what it paused, only while that app is still silent. main.cjs keeps what is paused
+(`media-paused`), so a restarted helper or quitting the app still resumes it. Electron's own media-key handling is off,
+so pronunciation audio in the popup never takes the play/pause key. Nothing runs while idle: the 100 ms checks only
+follow a key the helper sent, for at most ~2 s.

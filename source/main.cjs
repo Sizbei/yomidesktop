@@ -11,11 +11,13 @@ const selfInstall=require('./install.cjs');
 const browserImports=require('./browser-import.cjs');
 const root=process.env.YOMIDESKTOP_ROOT||(app.isPackaged?path.dirname(process.execPath):path.resolve(__dirname,'..'));
 const isMac=process.platform==='darwin';
+// macOS: the play/pause key must reach the video YomiDesktop paused, never YomiDesktop's own pronunciation audio.
+if(isMac)app.commandLine.appendSwitch('disable-features','HardwareMediaKeyHandling,MediaSessionService');
 // macOS: never write inside the signed .app bundle (breaks the seal and the permission grants).
 const data=process.env.YOMIDESKTOP_DATA||(isMac&&app.isPackaged?path.join(app.getPath('appData'),'YomiDesktop'):path.join(root,'data'));fs.mkdirSync(data,{recursive:true});
 app.setName('YomiDesktop');app.setPath('userData',path.join(data,'profile'));
 const testMode=process.argv.includes('--self-test');
-let preferences={language:'en',scanKey:'shift',enabled:true,ocrEnabled:true,ankiServer:'http://127.0.0.1:8765',ankiKey:'',ankiDeck:'Yomitan',startAtLogin:false};
+let preferences={language:'en',scanKey:'shift',enabled:true,ocrEnabled:true,pauseVideo:true,ankiServer:'http://127.0.0.1:8765',ankiKey:'',ankiDeck:'Yomitan',startAtLogin:false};
 const preferencesFile=path.join(data,'preferences.json');
 const hadPreferences=fs.existsSync(preferencesFile);
 try{preferences={...preferences,...JSON.parse(fs.readFileSync(preferencesFile,'utf8'))};}catch{}
@@ -162,7 +164,13 @@ let popupOpen=false;
 const popupVisible=()=>Boolean(popupOpen&&popup&&!popup.isDestroyed());
 // macOS keeps windows on screen, so there the popup is really hidden (a panel still takes clicks after showInactive).
 function parkPopup(){if(isMac){popup.hide();return;}const b=popup.getBounds();popup.setBounds({x:-32000,y:-32000,width:b.width,height:b.height});}
-function hidePopup(){popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&popupOpen){popupOpen=false;parkPopup();}vlcBridge?.release();}
+function hidePopup(){popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&popupOpen){popupOpen=false;parkPopup();}vlcBridge?.release();resumeVideo();}
+// macOS: the video under the word pauses while its popup is open (TextProbe.swift, Media). It plays again once the
+// popup is closed and the scan key is up, so moving across blank space with the key held does not restart it.
+let scanKeyHeld=false,videoPauseAsked=false,videoPaused=null;  // videoPaused: what the helper reports as paused
+function mediaCommand(action,pid){if(native?.stdin?.writable)native.stdin.write(JSON.stringify({media:{action,pid}})+'\n');}
+function pauseVideo(pid){if(!isMac||!preferences.pauseVideo||!pid)return;videoPauseAsked=true;mediaCommand('pause',pid);}
+function resumeVideo(){if(!videoPauseAsked||popupOpen||scanKeyHeld||!native?.stdin?.writable)return;videoPauseAsked=false;if(native?.stdin?.writable)native.stdin.write(JSON.stringify({media:{action:'resume',known:videoPaused}})+'\n');return true;}
 const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
 // True while a dictionary is deleted or written: the database is locked and lookups would wait for minutes.
 let dbBusy=false;let browserCopying=false;
@@ -192,7 +200,7 @@ async function lookup(raw){
     const p=toDip({x:source.x,y:source.y});
     const a=source.rect?toDipRect({x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...p,width:1,height:1};
     const area=screen.getDisplayNearestPoint(p).workArea;
-    const wasVisible=popup.isVisible();popup.setBounds(placePopup(a,popupSize,area));if(!wasVisible)popup.showInactive();popupOpen=true;popup.moveTop();
+    const wasVisible=popup.isVisible();popup.setBounds(placePopup(a,popupSize,area));if(!wasVisible){popup.showInactive();pauseVideo(source.pid);}popupOpen=true;popup.moveTop();
     debugLog('popup-show',`wasVisible ${wasVisible} nowVisible ${popup.isVisible()} ${JSON.stringify(popup.getBounds())}`);
     popupSession.shown(anchor);
     lastUnsupported='';setStatus({...readyPhase(),lastLookupMs:Date.now()-started});
@@ -210,11 +218,11 @@ function startNative(){
   const lines=readline.createInterface({input:native.stdout});
   lines.on('line',line=>{let event;try{event=JSON.parse(line);}catch{return;}
     switch(event.kind){
-      case 'ready':popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();break;
+      case 'ready':popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();resumeVideo();break;
       case 'shortcut-hook':log('shortcut-hook',event.ok?'ready':'polling-fallback');break;
       case 'ocr-ready':status.ocrAvailable=Boolean(event.available);setStatus({ocr:ocrText()});log('ocr-ready',event.available?'ja':'unavailable');break;
-      case 'shift-down':popupSession.shiftDown(event.gesture);debugLog('key-down',`gesture ${event.gesture} closes ${popupSession.suppressed===event.gesture}`);break;
-      case 'shift-up':debugLog('key-up',`gesture ${event.gesture}`);break;
+      case 'shift-down':scanKeyHeld=true;popupSession.shiftDown(event.gesture);debugLog('key-down',`gesture ${event.gesture} closes ${popupSession.suppressed===event.gesture}`);break;
+      case 'shift-up':scanKeyHeld=false;debugLog('key-up',`gesture ${event.gesture}`);resumeVideo();break;
       case 'pointer-move':popupSession.pointer(toDip({x:event.x,y:event.y}));break;
       case 'owner-attached':{const key=String(event.window),resolve=ownerRequests.get(key);if(resolve){ownerRequests.delete(key);resolve(event.ok);}break;}
       case 'cursor':{
@@ -243,10 +251,11 @@ function startNative(){
       case 'permissions':setStatus({permissions:{accessibility:Boolean(event.accessibility),screen:Boolean(event.screen)}});log('permissions',JSON.stringify(event));break;
       case 'heartbeat':if(event.busy){if(!nativeBusySince)nativeBusySince=Date.now();}else nativeBusySince=0;break;
       case 'provider-error':log('provider-error',event.error);break;
+      case 'media-paused':videoPaused=event.paused||null;if(videoPaused)videoPauseAsked=true;break;
       case 'raise-app':log('raise-anki',event.result);break;
     }
   });
-  native.on('exit',()=>{hidePopup();setStatus({native:false});if(!shuttingDown){log('native-restart');setTimeout(startNative,1000);}});
+  native.on('exit',()=>{scanKeyHeld=false;hidePopup();setStatus({native:false});if(!shuttingDown){log('native-restart');setTimeout(startNative,1000);}});
 }
 // Setup wizard and repair: download and import suggested dictionaries, one at a time. Two imports of the same
 // dictionary running together both write it (it then shows twice), so a request made while one runs gets its result.
@@ -287,6 +296,7 @@ async function handleCommand(event,name,payload={}){
       setStatus({setupProgress:{...status.setupProgress,part:Math.max(0,Math.min(1,Number(payload.part)||0))}});return true;}
     case 'status':return {...status,ocr:ocrText(),scanKeyLabel:scanKey().label,preferences:{...preferences,ankiKey:undefined},version:app.getVersion()};
     case 'toggle':toggleEnabled(payload.enabled);return status;
+    case 'pause-video-toggle':preferences.pauseVideo=Boolean(payload.enabled);savePrefs();if(!preferences.pauseVideo)resumeVideo();return true;
     case 'ocr-toggle':preferences.ocrEnabled=Boolean(payload.enabled);savePrefs();sendOwnPids();setStatus({ocr:ocrText()});return true;
     case 'settings':openEnginePage(`chrome-extension://${extensionId}/settings.html`);return true;
     // Settings and dictionaries exported from Yomitan in a browser are imported with Yomitan's own Backup section.
@@ -417,7 +427,7 @@ else{
   ipcMain.on('desktop:subtitle-hit',(e,payload)=>{if(vlcBridge?.owns(e.sender))lookup(payload);});
   app.on('window-all-closed',()=>{});
   app.on('activate',()=>mainWindow?.show());
-  app.on('before-quit',()=>{shuttingDown=true;popupSession.reset();clearInterval(watchdog);globalShortcut.unregisterAll();vlcBridge?.close();if(native){native.stdin?.end();native.kill();}});
+  app.on('before-quit',()=>{shuttingDown=true;scanKeyHeld=false;popupOpen=false;const resuming=resumeVideo();popupSession.reset();clearInterval(watchdog);globalShortcut.unregisterAll();vlcBridge?.close();if(native){native.stdin?.end();if(!resuming)native.kill();}});
   app.whenReady().then(async()=>{
     if(browserImport?.state==='restored')setStatus({browserImport:{state:'restored',browser:browserImport.browser,profile:browserImport.profile}});
     Menu.setApplicationMenu(isMac?Menu.buildFromTemplate([{role:'appMenu'},{role:'editMenu'},{role:'windowMenu'}]):null);createMain();if(!testMode){createTray();leaveOldLauncher();}
