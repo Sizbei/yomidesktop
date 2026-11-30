@@ -8,6 +8,7 @@ const {suggestedDictionaries,installedIds,emptyDictionaries,repairableDictionari
 const {PopupSession}=require('./popup-session.cjs');
 const I18N=require('./ui/i18n.js');
 const selfInstall=require('./install.cjs');
+const browserImports=require('./browser-import.cjs');
 const root=process.env.YOMIDESKTOP_ROOT||(app.isPackaged?path.dirname(process.execPath):path.resolve(__dirname,'..'));
 const isMac=process.platform==='darwin';
 // macOS: never write inside the signed .app bundle (breaks the seal and the permission grants).
@@ -109,6 +110,20 @@ async function importData(){
   fs.writeFileSync(completedFile,JSON.stringify({date:new Date().toISOString(),counts,dictionaries:(await bridge('dictionaries')).map(d=>d.title)},null,2));
   setStatus({imported:total,total});log('dictionary-import-complete',JSON.stringify(counts));
 }
+// A browser copy is kept only when the copied database works: terms present and every dictionary listed.
+async function finishBrowserImport(){
+  const counts=await bridge('counts'),dictionaries=await bridge('dictionaries');
+  if(!(counts.terms>0)||!dictionaries.length||counts.dictionaries!==dictionaries.length)throw new Error(`check failed: terms ${counts.terms}, dictionaries ${dictionaries.length} of ${counts.dictionaries}`);
+  await bridge('normalizeImported');await bridge('notify');
+  const summary={browser:browserImport.browser,profile:browserImport.profile,dictionaries:dictionaries.length};
+  browserImports.commit(importRoot,summary);log('browser-import-done',JSON.stringify(summary));
+  setStatus({browserImport:{...summary,state:'done'},dictionaries:await bridge('dictionaries')});
+}
+function relaunch(extra=[]){
+  shuttingDown=true;
+  app.relaunch({args:[...process.argv.slice(1).filter(a=>a!=='--background'&&a!=='--apply-browser-import'),...extra]});
+  app.exit(0);
+}
 async function startEngine(){
   const ext=await session.defaultSession.extensions.loadExtension(path.join(__dirname,'extension'),{allowFileAccess:true});extensionId=ext.id;
   engine=new BrowserWindow(windowOptions({width:500,height:400}));safeWeb(engine);
@@ -116,6 +131,7 @@ async function startEngine(){
   session.defaultSession.serviceWorkers.on('console-message',(_event,d)=>{if(d.level===3)log('engine-worker-error',d.message);});
   await engine.loadURL(`chrome-extension://${extensionId}/desktop/bridge.html`);await waitFor(engine,'Boolean(window.yomiBridge)');
   await importData();
+  if(browserImport?.state==='verifying'){preferences.cardsVersion=2;savePrefs();}
   if(preferences.cardsVersion!==2){
     // One-time switch to the Firefox Yomitan card settings (plus frequency/source in Notes).
     await bridge('setOptions',anki.applyMapping(await bridge('options'),preferences.ankiServer,preferences.ankiKey,preferences.ankiDeck,{model:preferences.ankiModel,autoMeaning:preferences.ankiAutoMeaning,notes:t('anki.notes')}));
@@ -148,7 +164,7 @@ function parkPopup(){if(isMac){popup.hide();return;}const b=popup.getBounds();po
 function hidePopup(){popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&popupOpen){popupOpen=false;parkPopup();}vlcBridge?.release();}
 const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
 // True while a dictionary is deleted or written: the database is locked and lookups would wait for minutes.
-let dbBusy=false;
+let dbBusy=false;let browserCopying=false;
 const LOOKUP_TIMEOUT_MS=10000;
 async function lookup(raw){
   // Every exit that shows nothing must end the session's pending state, or the next press only "closes".
@@ -238,6 +254,7 @@ function installDictionaries(ids){
   return installing;
 }
 async function runInstall(ids){
+  if(fs.existsSync(path.join(importRoot,'pending.json')))throw new Error(t('err.starting'));
   const wanted=suggestedDictionaries.filter(d=>(ids||[]).includes(d.id));const results=[];
   for(const [index,d] of wanted.entries()){
     setStatus({setupProgress:{index,total:wanted.length,title:d.title}});
@@ -271,6 +288,23 @@ async function handleCommand(event,name,payload={}){
     case 'ocr-toggle':preferences.ocrEnabled=Boolean(payload.enabled);savePrefs();sendOwnPids();setStatus({ocr:ocrText()});return true;
     case 'settings':openEnginePage(`chrome-extension://${extensionId}/settings.html`);return true;
     // Settings and dictionaries exported from Yomitan in a browser are imported with Yomitan's own Backup section.
+    // macOS: Yomitan in a browser profile, copied at the next start (docs/macos/plan-4-browser-import.md).
+    case 'browser-import-list':{
+      if(!isMac)return [];
+      return browserImports.findYomitanProfiles(app.getPath('appData')).map(c=>({id:c.id,browser:c.browser,profile:c.profile,bytes:c.bytes,hasSettings:c.hasSettings,running:browserImports.browserRunning(c.path)}));
+    }
+    case 'browser-import':{
+      if(!isMac)return {ok:false,code:'unsupported'};
+      if(installing||dbBusy||browserCopying)return {ok:false,code:'busy'};
+      const candidate=browserImports.findYomitanProfiles(app.getPath('appData')).find(c=>c.id===String(payload.id));
+      if(!candidate)return {ok:false,code:'missing'};
+      let freeBytes;try{const s=fs.statfsSync(data);freeBytes=s.bavail*s.bsize;}catch{}
+      browserCopying=true;setStatus({browserImport:{state:'copying',browser:candidate.browser,profile:candidate.profile}});
+      try{await browserImports.stage(candidate,importRoot,{freeBytes,from:payload.from==='wizard'?'wizard':'main'});}
+      catch(e){browserCopying=false;setStatus({browserImport:{state:'error',code:e.code||'failed'}});log('browser-import-error',e.code||errorMessage(e));return {ok:false,code:e.code||'failed'};}
+      log('browser-import-staged',`${candidate.browser} ${candidate.id}`);setStatus({browserImport:{state:'restarting'}});
+      setTimeout(()=>relaunch(['--apply-browser-import']),400);return {ok:true};
+    }
     case 'open-backup':openEnginePage(`chrome-extension://${extensionId}/settings.html#backup`);return true;
     case 'lookup':return lookup({...payload,source:'YomiDesktop',title:t('manual')});
     case 'anki-test':{
@@ -354,7 +388,15 @@ function leaveOldLauncher(){
   if(preferences.startAtLogin)app.setLoginItemSettings({openAtLogin:true,path:process.execPath,args:['--background']});
   fs.promises.unlink(path.join(root,'YomiDesktopRuntime.exe')).catch(()=>{});
 }
-if(!app.requestSingleInstanceLock()&&!testMode){app.quit();}
+// Only the process holding the single-instance lock may touch the profile folders. After a browser copy the app
+// relaunches itself: the new process waits up to 5 s for the old one to release the lock.
+let gotLock=testMode||app.requestSingleInstanceLock();
+if(!gotLock&&process.argv.includes('--apply-browser-import')){const wait=new Int32Array(new SharedArrayBuffer(4));const end=Date.now()+5000;while(!gotLock&&Date.now()<end){Atomics.wait(wait,0,0,100);gotLock=app.requestSingleInstanceLock();}}
+// macOS: a copy of Yomitan from a browser (staged by 'browser-import') replaces the engine's data folders now,
+// before the extension or any storage is opened. No lock (another YomiDesktop runs) or self-test: nothing is touched.
+const importRoot=path.join(data,'browser-import');let browserImport=null;
+if(isMac&&gotLock&&!testMode){try{browserImport=browserImports.applyPending(path.join(data,'profile'),importRoot);if(browserImport)log('browser-import',JSON.stringify(browserImport));}catch(e){log('browser-import-error',errorMessage(e));}}
+if(!gotLock){app.quit();}
 else{
   app.on('second-instance',()=>mainWindow?.show());
   // Debug only (YOMIDESKTOP_DEBUG=1): write "scan X Y" or "hide" to <data>/debug-command to drive the app without focus changes.
@@ -375,9 +417,13 @@ else{
   app.on('activate',()=>mainWindow?.show());
   app.on('before-quit',()=>{shuttingDown=true;popupSession.reset();clearInterval(watchdog);globalShortcut.unregisterAll();vlcBridge?.close();if(native){native.stdin?.end();native.kill();}});
   app.whenReady().then(async()=>{
+    if(browserImport?.state==='restored')setStatus({browserImport:{state:'restored',browser:browserImport.browser,profile:browserImport.profile}});
     Menu.setApplicationMenu(isMac?Menu.buildFromTemplate([{role:'appMenu'},{role:'editMenu'},{role:'windowMenu'}]):null);createMain();if(!testMode){createTray();leaveOldLauncher();}
     try{
-      await startEngine();
+      if(browserImport?.state==='verifying'){
+        try{await Promise.race([startEngine(),new Promise((_,reject)=>setTimeout(()=>reject(new Error('engine did not start in 60 s')),60000))]);await finishBrowserImport();}
+        catch(e){log('browser-import-error',errorMessage(e));browserImports.markRestore(importRoot,errorMessage(e));relaunch();return;}
+      }else await startEngine();
       if(testMode){await require(process.env.YOMIDESKTOP_INSTALL_SMOKE?'./tests/install-smoke.cjs':process.env.YOMIDESKTOP_SETUP_TEST?'./tests/setup-smoke.cjs':process.env.YOMIDESKTOP_POPUP_BUTTONS?'./tests/popup-buttons.cjs':'./tests/integration.cjs').run({app,engine,popup,popupSession,popupVisible,bridge,lookup,data,root,status,mainWindow});const stale=path.join(data,'self-test-error.txt');if(fs.existsSync(stale))fs.unlinkSync(stale);app.quit();return;}
       if(!isMac){const {VlcBridge}=require('./vlc.cjs');vlcBridge=new VlcBridge({root,data,source:__dirname,createWindow:(opts)=>{const w=new BrowserWindow(windowOptions(opts));safeWeb(w);return w;},attachOwner:(w,target)=>new Promise(resolve=>{if(!native?.stdin?.writable){resolve(false);return;}const hwnd=Number(w.getNativeWindowHandle().readBigUInt64LE(0)),key=String(hwnd);ownerRequests.set(key,resolve);sendOwnPids();native.stdin.write(JSON.stringify({ownerWindow:hwnd,owner:target.hwnd})+'\n');setTimeout(()=>{if(ownerRequests.delete(key))resolve(false);},1500);}),setStatus,lookup,hidePopup,screen,dialog,log});await vlcBridge.start();}
       startNative();log('application-ready');watchdog=setInterval(()=>{if(nativeBusySince&&Date.now()-nativeBusySince>7000){log('provider-timeout');nativeBusySince=0;native?.kill();}},1000);

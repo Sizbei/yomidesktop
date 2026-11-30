@@ -50,6 +50,17 @@ await Application.main(true,async(application)=>{
       await application.api.triggerDatabaseUpdated('dictionary','delete');
       return true;
     },
+    // After a copy from a browser profile: YomiDesktop's own option changes, and entries for dictionaries that the
+    // copied settings do not list (a browser profile without settings). Safe to run again.
+    normalizeImported:async()=>{
+      const latest=await application.api.optionsGetFull();const info=await application.api.getDictionaryInfo();
+      for(const profile of latest.profiles){
+        const o=profile.options;o.general.showGuide=false;o.general.enableYomitanApi=false;o.clipboard.enableBackgroundMonitor=false;o.clipboard.enableSearchPageMonitor=false;
+        for(const d of info)if(!o.dictionaries.some(x=>x.name===d.title))o.dictionaries.push({name:d.title,alias:d.title,enabled:true,allowSecondarySearches:false,definitionsCollapsible:'not-collapsible',partsOfSpeechFilter:true,useDeinflections:true,styles:d.styles??''});
+      }
+      await application.api.setAllSettings(await optionsUtil.update(latest),'desktop');
+      return true;
+    },
     terms:(text)=>application.api.termsFind(text,{}, {current:true}),
     kanji:(text)=>application.api.kanjiFind(text,{current:true}),
   };

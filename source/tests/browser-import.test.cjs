@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+'use strict';
+const test=require('node:test');const assert=require('node:assert/strict');
+const fs=require('node:fs');const os=require('node:os');const path=require('node:path');
+const {YOMITAN_ID,findYomitanProfiles}=require('../browser-import.cjs');
+
+function tree(){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'yomi-detect-'));
+  const put=(file,content='x')=>{fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});fs.writeFileSync(path.join(root,file),content);};
+  const db=`IndexedDB/chrome-extension_${YOMITAN_ID}_0.indexeddb.leveldb`;
+  put('Google/Chrome/Local State',JSON.stringify({profile:{info_cache:{'Profile 1':{name:'Work'},'Default':{name:'Person 1'}}}}));
+  put(`Google/Chrome/Profile 1/${db}/CURRENT`,'MANIFEST-000001\n');put(`Google/Chrome/Profile 1/${db}/000001.ldb`,'a'.repeat(1000));
+  put(`Google/Chrome/Profile 1/Local Extension Settings/${YOMITAN_ID}/CURRENT`);
+  put('Google/Chrome/Default/Preferences','{}');  // a profile without Yomitan
+  put(`BraveSoftware/Brave-Browser/Default/${db}/CURRENT`);  // no Local State, no settings
+  return root;
+}
+
+test('finds Yomitan in Chromium browser profiles, with names, sizes and settings',async()=>{
+  const found=findYomitanProfiles(tree());
+  assert.deepEqual(found.map(f=>[f.browser,f.profile,f.hasSettings]),[['Google Chrome','Work',true],['Brave','Default',false]]);
+  assert(found[0].bytes>=1000);
+  assert.equal(found[0].id,'Google/Chrome/Profile 1');
+});
+
+test('an empty or missing Application Support folder finds nothing',async()=>{
+  assert.deepEqual(findYomitanProfiles(path.join(os.tmpdir(),'does-not-exist-'+Date.now())),[]);
+});
+
+const {DATA_DIRS,stage,applyPending,commit,markRestore}=require('../browser-import.cjs');
+function world(){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'yomi-apply-'));
+  const put=(file,content)=>{fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});fs.writeFileSync(path.join(root,file),content);};
+  for(const d of DATA_DIRS)put(`browser/Profile 1/${d}/data.ldb`,'browser '+d);
+  put(`browser/Profile 1/${DATA_DIRS[0]}/CURRENT`,'MANIFEST-1');put(`browser/Profile 1/${DATA_DIRS[0]}/MANIFEST-1`,'m');
+  put(`browser/Profile 1/${DATA_DIRS[0]}/LOCK`,'');
+  for(const d of [DATA_DIRS[0],DATA_DIRS[2]])put(`app/profile/${d}/data.ldb`,'mine '+d);  // YomiDesktop has no blob folder
+  put('app/profile/Service Worker/keep','sw');
+  const read=f=>{try{return fs.readFileSync(path.join(root,f),'utf8');}catch{return null;}};
+  const candidate={browser:'Google Chrome',profile:'Raymond',path:path.join(root,'browser/Profile 1'),hasSettings:true};
+  return {root,read,candidate,profile:path.join(root,'app/profile'),importRoot:path.join(root,'app/browser-import')};
+}
+const isBrowserData=(w)=>DATA_DIRS.every(d=>w.read(`app/profile/${d}/data.ldb`)==='browser '+d);
+const isMine=(w)=>w.read(`app/profile/${DATA_DIRS[0]}/data.ldb`)==='mine '+DATA_DIRS[0]&&w.read(`app/profile/${DATA_DIRS[2]}/data.ldb`)==='mine '+DATA_DIRS[2]&&w.read(`app/profile/${DATA_DIRS[1]}/data.ldb`)===null;
+
+test('a copy is refused while the browser is open',async()=>{
+  const w=world();fs.writeFileSync(path.join(w.root,'browser/SingletonLock'),'');
+  await assert.rejects(stage(w.candidate,w.importRoot),{code:'browser-running'});
+});
+test('stage copies only the three folders (no LOCK) and apply swaps them in, keeping a backup',async()=>{
+  const w=world();await stage(w.candidate,w.importRoot);
+  assert.equal(w.read(`app/browser-import/staging/${DATA_DIRS[0]}/LOCK`),null);
+  assert(isMine(w));  // nothing changes before the next start
+  assert.equal(applyPending(w.profile,w.importRoot).state,'verifying');
+  assert(isBrowserData(w));assert.equal(w.read('app/profile/Service Worker/keep'),'sw');
+  assert.equal(w.read(`app/browser-import/backup/${DATA_DIRS[0]}/data.ldb`),'mine '+DATA_DIRS[0]);
+  commit(w.importRoot,{dictionaries:12});assert.equal(applyPending(w.profile,w.importRoot),null);assert(isBrowserData(w));
+});
+for(const crashAfter of [1,2,3]){
+  test(`a crash after step ${crashAfter} resumes and never loses YomiDesktop's own data`,async()=>{
+    const w=world();await stage(w.candidate,w.importRoot);
+    assert.throws(()=>applyPending(w.profile,w.importRoot,{after:s=>{if(s===crashAfter)throw new Error('crash');}}));
+    if(crashAfter<3){
+      assert.equal(applyPending(w.profile,w.importRoot).state,'verifying');
+      assert(isBrowserData(w));
+      markRestore(w.importRoot,'test');
+    }
+    // A crash after step 3 means the check never ran: the next start restores.
+    assert.equal(applyPending(w.profile,w.importRoot).state,'restored');
+    assert(isMine(w));
+  });
+}
+test('a failed check puts YomiDesktop data back, also when the restore itself was interrupted',async()=>{
+  const w=world();await stage(w.candidate,w.importRoot);applyPending(w.profile,w.importRoot);markRestore(w.importRoot,'no terms');
+  // interrupted restore: the first folder is already gone from the profile
+  fs.rmSync(path.join(w.profile,DATA_DIRS[0]),{recursive:true});
+  assert.equal(applyPending(w.profile,w.importRoot).state,'restored');assert(isMine(w));
+  assert.equal(applyPending(w.profile,w.importRoot),null);
+});
+
+const {browserRunning}=require('../browser-import.cjs');
+test('browser lock: a live process counts as running, a stale lock from a crash does not',async()=>{
+  const w=world();const lock=path.join(w.root,'browser/SingletonLock');
+  fs.symlinkSync(`host-${process.pid}`,lock);assert.equal(browserRunning(w.candidate.path),true);
+  fs.unlinkSync(lock);fs.symlinkSync('host-999999',lock);assert.equal(browserRunning(w.candidate.path),false);
+});
+test('an unreadable journal never deletes the data set aside: YomiDesktop data comes back',async()=>{
+  const w=world();await stage(w.candidate,w.importRoot);
+  assert.throws(()=>applyPending(w.profile,w.importRoot,{after:s=>{if(s===1)throw new Error('crash');}}));
+  fs.writeFileSync(path.join(w.importRoot,'pending.json'),'{broken');
+  assert.equal(applyPending(w.profile,w.importRoot).state,'restored');assert(isMine(w));
+});
+test('data set aside without any journal is put back, not deleted',async()=>{
+  const w=world();await stage(w.candidate,w.importRoot);
+  assert.throws(()=>applyPending(w.profile,w.importRoot,{after:s=>{if(s===1)throw new Error('crash');}}));
+  fs.rmSync(path.join(w.importRoot,'pending.json'));
+  assert.equal(applyPending(w.profile,w.importRoot).state,'restored');assert(isMine(w));
+});
+test('a start that keeps failing at verification restores on the next start',async()=>{
+  const w=world();await stage(w.candidate,w.importRoot);
+  assert.equal(applyPending(w.profile,w.importRoot).state,'verifying');      // attempt 1: app hangs / is force-quit
+  assert.equal(applyPending(w.profile,w.importRoot).state,'restored');       // attempt 2: give up, data back
+  assert(isMine(w));
+});

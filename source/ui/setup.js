@@ -106,7 +106,13 @@ $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText('205549
 document.querySelectorAll('[data-link]').forEach(b=>{b.onclick=()=>host.command('open-link',{id:b.dataset.link});});
 // Leave the wizard at any step (not while installing): the main window opens.
 $('close-setup').onclick=()=>{if(!busy)host.command('finish-setup',{}).catch(()=>{});};
+// macOS: copy Yomitan's dictionaries and settings from a browser profile (re-checked when the window gets focus,
+// e.g. after quitting the browser).
+let browserList=[],browserStatus;
+const renderBrowserImport=()=>BrowserImport.render($('browser-import'),{list:browserList,status:browserStatus,from:'wizard'},t,host,loadBrowserList);
+async function loadBrowserList(){browserList=await host.command('browser-import-list').catch(()=>[]);renderBrowserImport();}
+loadBrowserList();addEventListener('focus',loadBrowserList);
 host.command('status').then(s=>MacPermissions.render($('mac-perms'),s.permissions,t,host)).catch(()=>{});
-host.onStatus(s=>{MacPermissions.render($('mac-perms'),s.permissions,t,host);if(s.installProgress!==undefined&&busy&&current===0){$('install-bar').value=s.installProgress;$('install-status').textContent=t('setup.installing',{pct:s.installProgress});}const p=s.setupProgress;if(p&&current===2){const part=p.part||0;$('dict-bar').value=Math.round((p.index+part)*100);$('dict-status').className='';$('dict-status').textContent=t(part<0.15?'setup.dictDownloading':'setup.dictProgress',{title:p.title,i:p.index+1,n:p.total,pct:Math.round(part*100)});}});
+host.onStatus(s=>{MacPermissions.render($('mac-perms'),s.permissions,t,host);if(s.browserImport!==browserStatus){browserStatus=s.browserImport;renderBrowserImport();}if(s.installProgress!==undefined&&busy&&current===0){$('install-bar').value=s.installProgress;$('install-status').textContent=t('setup.installing',{pct:s.installProgress});}const p=s.setupProgress;if(p&&current===2){const part=p.part||0;$('dict-bar').value=Math.round((p.index+part)*100);$('dict-status').className='';$('dict-status').textContent=t(part<0.15?'setup.dictDownloading':'setup.dictProgress',{title:p.title,i:p.index+1,n:p.total,pct:Math.round(part*100)});}});
 setLanguage('en');
 loadInfo().then(i=>{setLanguage(i.language);show(0);}).catch(()=>show(0));

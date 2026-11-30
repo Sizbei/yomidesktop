@@ -26,6 +26,7 @@ function update(s){
   $('dictionaries').replaceChildren(...s.dictionaries.map(d=>{const li=document.createElement('li');li.textContent=d.title;return li;}));
   // macOS: the panel shows while a permission is missing.
   const perms=s.permissions;MacPermissions.render($('mac-perms'),perms&&(!perms.accessibility||!perms.screen)?perms:undefined,t,host);
+  if(s.browserImport!==browserStatus){browserStatus=s.browserImport;renderBrowserImport();}
   $('anki-state').textContent=s.anki;$('ocr-state').textContent=s.ocr||t('ocr.preparing');
 }
 $('language').replaceChildren(...Object.entries(I18N.languages).map(([code,name])=>new Option(name,code)));
@@ -35,6 +36,10 @@ host.command('status').then(s=>{update(s);$('anki-server').value=s.preferences.a
 $('language').onchange=()=>host.command('set-language',{language:$('language').value});
 // macOS names the keys Control and Option.
 if(/Macintosh/.test(navigator.userAgent))for(const [key,label] of [['ctrl','Control'],['alt','Option']]){const b=document.querySelector(`#key-menu button[data-key="${key}"]`);if(b)b.textContent=label;}
+let browserList=[],browserStatus;
+const renderBrowserImport=()=>BrowserImport.render($('browser-import'),{list:browserList,status:browserStatus,from:'main'},t,host,loadBrowserList);
+async function loadBrowserList(){browserList=await host.command('browser-import-list').catch(()=>[]);renderBrowserImport();}
+loadBrowserList();addEventListener('focus',loadBrowserList);
 $('import-open').onclick=()=>host.command('open-backup').catch(()=>{});
 $('dict-repair-button').onclick=()=>{$('dict-repair-button').hidden=true;host.command('repair-dictionaries').catch(()=>{});};
 $('toggle').onchange=()=>host.command('toggle',{enabled:$('toggle').checked});
