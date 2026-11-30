@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"><title>YomiDesktop</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="setup.css"><script defer src="i18n.js"></script><script defer src="setup.js"></script></head><body>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"><title>YomiDesktop</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="setup.css"><script defer src="i18n.js"></script><script defer src="permissions.js"></script><script defer src="setup.js"></script></head><body>
 <header><img src="../extension/images/icon64.png" width="44" height="44" alt=""><div><h1>YomiDesktop</h1><p data-i18n="setup.sub"></p></div><ol class="steps"><li data-i18n="setup.s1"></li><li data-i18n="setup.s2"></li><li data-i18n="setup.s3"></li><li data-i18n="setup.s4"></li></ol><label class="language">🌐 <select id="language" aria-label="Language"></select></label></header>
 <main>
 
@@ -14,6 +14,7 @@
     <div id="install-progress" class="progress-box" hidden><progress id="install-bar" max="100" value="0"></progress><p id="install-status" role="status"></p></div>
   </div>
   <p id="installed-note" class="hint good" hidden data-i18n="setup.installedNote"></p>
+  <div id="mac-perms" class="mac-perms" hidden></div>
 </section>
 
 <section class="step" data-step="1" hidden>

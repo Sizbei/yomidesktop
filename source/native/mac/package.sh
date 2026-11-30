@@ -11,8 +11,8 @@ npx @electron/packager . YomiDesktop \
   --platform=darwin --arch="$arch" --out=../dist --overwrite \
   --app-bundle-id=io.github.yomidesktop.mac --app-version="$(node -p "require('./package.json').version")" \
   --no-asar --prune=true \
-  --ignore='^/tests($|/)' --ignore='^/installer($|/)' --ignore='^/vlc-plugin($|/)' --ignore='\.(cs|cpp|ps1|py|exe|ico)$' \
-  --extend-info=native/mac/Info.extra.plist
+  --ignore='^/tests($|/)' --ignore='^/installer($|/)' --ignore='^/vlc-plugin($|/)' --ignore='^/native/mac($|/)' --ignore='^/native/app\.manifest$' --ignore='\.(cs|cpp|ps1|py|exe|ico)$' \
+  --icon=native/mac/icon/YomiDesktop.icns --extend-info=native/mac/Info.extra.plist
 app="../dist/YomiDesktop-darwin-$arch/YomiDesktop.app"
 # Inside-out signature: the reader first, then the app.
 codesign --force -s "$id" "$app/Contents/Resources/app/native/TextProbe-mac"

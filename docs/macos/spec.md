@@ -22,7 +22,7 @@ The helper writes these events to stdout, one JSON object per line:
 | `ready` | `protocol:1` | at startup |
 | `shortcut-hook` | `ok` | after the event tap is installed (or fails) |
 | `ocr-ready` | `available`, `language` | at startup, after checking that Vision supports `ja-JP` |
-| `permissions` (new) | `accessibility`, `screen` | at startup and whenever either changes (polled every 2 s) |
+| `permissions` (new) | `accessibility`, `screen`, `inputMonitoring` | at startup, when YomiDesktop's window gets focus (`checkPermissions`), after a `requestPermission`, and when a capture shows the Screen Recording grant changed. No polling. |
 | `shift-down` | `gesture`, `x`, `y` | scan key pressed |
 | `shift-up` | `gesture` | scan key released |
 | `cursor` | `x,y,pid,hwnd,shift:true,sequence,gesture,delegated:false` | the scan key is held and the pointer moves to a new point (also right after `shift-down`) |
@@ -31,7 +31,7 @@ The helper writes these events to stdout, one JSON object per line:
 | `pointer-down` | `x,y` | left mouse button pressed |
 | `escape` | | Esc pressed |
 | `foreground` | `pid`, `hwnd:0` | the frontmost app changes |
-| `heartbeat` | `busy` | every 1 s |
+| `heartbeat` | `busy` | when a lookup starts and ends (no timer) |
 | `provider-error` | `error` | a lookup throws |
 | `raise-app` | `result` | reply to `raiseApp` |
 | `owner-attached` | `window`, `ok:false` | reply to `ownerWindow` (VLC is not ported) |
@@ -124,3 +124,10 @@ The helper reads these commands from stdin: `{pids,enabled,extent,ocr,scanKey}`,
 - **m2.** `AXManualAccessibility` is set once per pid, followed by a single retry 250 ms later. `AXEnhancedUserInterface` is never set.
 - **m3.** The packager runs with `asar:false`. `app.on('activate')` reopens the main window. Using Ctrl as the scan key turns clicks into right-clicks; this is documented.
 - **m4.** `selfInstall.target()` is not called on darwin.
+
+## Change after the first live run: no timers
+
+The helper is event-driven: an `NSEvent` global monitor (flagsChanged, key and mouse events) replaces the 25 ms polling
+loop, and permissions are checked only at startup, on window focus and after a request. When the user is idle the
+helper does nothing. Permissions are requested from the UI (setup wizard and main window "macOS permissions" panel)
+through `{requestPermission:'accessibility'|'screen'}`, which also adds YomiDesktop to the Screen Recording list.

@@ -52,6 +52,8 @@ function windowOptions(extra={}){return {show:false,icon:path.join(__dirname,'ex
 function showPage(page){const [width,height]=page==='setup.html'?[680,730]:[460,830];const b=mainWindow.getBounds();mainWindow.setMinimumSize(page==='setup.html'?540:400,480);if(b.width!==width||b.height!==height)mainWindow.setBounds({x:b.x+Math.round((b.width-width)/2),y:b.y,width,height});mainWindow.loadFile(path.join(__dirname,'ui',page));}
 function createMain(){
   mainWindow=new BrowserWindow(windowOptions({width:460,height:830,minWidth:400,minHeight:480,title:'YomiDesktop',autoHideMenuBar:true}));safeWeb(mainWindow);
+  // macOS: coming back from System Settings, look again at the permissions (no polling).
+  if(isMac)mainWindow.on('focus',()=>{if(native?.stdin?.writable)native.stdin.write(JSON.stringify({checkPermissions:true})+'\n');});
   showPage(preferences.setupDone?'index.html':'setup.html');
   mainWindow.on('close',e=>{if(!shuttingDown&&!testMode){e.preventDefault();mainWindow.hide();}});
   mainWindow.webContents.on('did-finish-load',()=>mainWindow.webContents.send('desktop:status',status));
@@ -238,7 +240,8 @@ async function handleCommand(event,name,payload={}){
       preferences.ankiServer=server;preferences.ankiKey=key;preferences.ankiDeck=deck;preferences.ankiPrepared=true;preferences.ankiModel=result.model;preferences.ankiAutoMeaning=autoMeaning;preferences.cardsVersion=2;savePrefs();
       await bridge('setOptions',anki.applyMapping(await bridge('options'),server,key,deck,{model:result.model,autoMeaning,notes:t('anki.notes')}));setStatus({anki:t('anki.connectedReady'),ankiKey:'anki.connectedReady'});return result;
     }
-    case 'open-permission':{const pane={accessibility:'Privacy_Accessibility',screen:'Privacy_ScreenCapture'}[payload.pane];if(!isMac||!pane)return false;await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?'+pane);return true;}
+    // macOS: the reader asks for the permission (this also adds YomiDesktop to the list), then the Settings pane opens.
+    case 'request-permission':{const pane={accessibility:'Privacy_Accessibility',screen:'Privacy_ScreenCapture'}[payload.pane];if(!isMac||!pane)return false;if(native?.stdin?.writable)native.stdin.write(JSON.stringify({requestPermission:payload.pane})+'\n');await new Promise(r=>setTimeout(r,500));await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?'+pane);return true;}
     case 'open-video':return vlcBridge?.openVideo();
     // Setup wizard
     case 'setup-info':{

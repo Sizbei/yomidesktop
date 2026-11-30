@@ -70,44 +70,6 @@ func scanKey(_ vk: Int) -> ScanKey {
     }
 }
 
-// Keys that are not modifiers are seen through a global key monitor (needs Accessibility).
-final class KeyWatch {
-    private let lock = NSLock()
-    private var down: Set<UInt16> = []
-    private var escapes = 0
-    func handle(_ e: NSEvent) {
-        lock.lock(); defer { lock.unlock() }
-        if e.type == .keyDown {
-            if e.keyCode == 53 { escapes += 1 }
-            down.insert(e.keyCode)
-        } else if e.type == .keyUp { down.remove(e.keyCode) }
-    }
-    func isDown(_ code: UInt16) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        // keyUp can be missed (Secure Event Input): the event source state is the truth for "still held".
-        let held = CGEventSource.keyState(.combinedSessionState, key: code)
-        if !held { let tapped = down.remove(code) != nil; return tapped }
-        return true
-    }
-    private var escHeld = false
-    /// Esc seen by the key monitor, or by polling (works even when key events are filtered).
-    func takeEscape() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        let held = CGEventSource.keyState(.combinedSessionState, key: 53)
-        let e = escapes > 0 || (held && !escHeld); escapes = 0; escHeld = held; return e
-    }
-}
-let keys = KeyWatch()
-
-func isHeld(_ key: ScanKey) -> Bool {
-    switch key {
-    case .modifier(let flag): return CGEventSource.flagsState(.combinedSessionState).contains(flag)
-    case .key(let code): return keys.isDown(code)
-    case .mouse(let b): return CGEventSource.buttonState(.combinedSessionState, button: CGMouseButton(rawValue: UInt32(b))!)
-    case .none: return false
-    }
-}
-
 // MARK: - Accessibility text reader
 
 let systemWide = AXUIElementCreateSystemWide()
@@ -220,7 +182,6 @@ func textAt(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid: pi
 // MARK: - OCR (ScreenCaptureKit + Vision)
 
 let captureSize = CGSize(width: 1000, height: 480)
-var screenRequested = false
 
 func displayFor(_ p: CGPoint) -> (CGDirectDisplayID, CGRect)? {
     var id: CGDirectDisplayID = 0, n: UInt32 = 0
@@ -264,7 +225,9 @@ func capture(around p: CGPoint, own: Set<pid_t>) -> Shot {
     }
     _ = done.wait(timeout: .now() + 3)
     let shot = box.close()
+    let before = screenGranted.value
     if case .image = shot { screenGranted.value = true } else if case .denied = shot { screenGranted.value = false }
+    if screenGranted.value != before { DispatchQueue.main.async { probe.checkPermissions() } }
     return shot
 }
 
@@ -322,7 +285,7 @@ func readOcr(_ p: CGPoint, own: Set<pid_t>) -> [String: Any]? {
     if let el = elementAt(p) { var pid: pid_t = 0; AXUIElementGetPid(el, &pid); if own.contains(pid) { return nil } }
     let shot = capture(around: p, own: own)
     if case .denied = shot {
-        if !screenRequested { screenRequested = true; DispatchQueue.main.async { _ = CGRequestScreenCaptureAccess() } }
+        DispatchQueue.main.async { if !probe.screenRequested { probe.request("screen") } }
         return ["kind": "unsupported", "source": "Screen", "pid": 0, "reason": "no-screen-permission"]
     }
     guard case .image(let image, let region) = shot, let hit = recognise(image, region: region, at: p) else { return nil }
@@ -360,10 +323,10 @@ final class Worker {
                 self.signal.wait()
                 self.lock.lock(); let job = self.pending; self.pending = nil; self.lock.unlock()
                 guard let job else { continue }
-                self.busy = true
+                self.busy = true; send(["kind": "heartbeat", "busy": true])
                 let data = lookup(job)
                 if self.isLatest(job.sequence) { send(["kind": "result", "sequence": job.sequence, "gesture": job.gesture, "data": data ?? NSNull()]) }
-                self.busy = false
+                self.busy = false; send(["kind": "heartbeat", "busy": false])
             }
         }.start()
     }
@@ -413,6 +376,9 @@ func readCommands() {
                     }
                 }
             }
+            if let what = d["requestPermission"] as? String { DispatchQueue.main.async { probe.request(what) } }
+            if d["checkPermissions"] as? Bool == true { DispatchQueue.main.async { probe.checkPermissions(probeScreen: true) } }
+            if d["scanKey"] != nil || d["enabled"] != nil { DispatchQueue.main.async { probe.keyChanged() } }
             if let w = d["ownerWindow"] { send(["kind": "owner-attached", "window": w, "ok": false]) }
         }
         exit(0)  // main.cjs closed the pipe
@@ -447,58 +413,114 @@ func cli() -> Bool {
     return false
 }
 
-// MARK: - Main loop (polling, like the Windows reader's fallback path)
+// MARK: - Input (event-driven: nothing runs while you're not typing or moving the mouse)
 
 func pointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
+/// Main thread only.
 final class Probe {
     var gesture: Int64 = 0, sequence: Int64 = 0
-    var previousHeld = false, previousMouse = false
-    var last = CGPoint(x: -1e9, y: 0), lastScan = CGPoint(x: -1e9, y: 0)
-    var lastMove = Date.distantPast, lastHeart = Date.distantPast, lastPerm = Date.distantPast
-    var perms = (ax: false, screen: false, input: false), monitorsInstalled = false, permsSent = false
+    var held = false, keyIsDown = false
+    var lastScan = CGPoint(x: -1e9, y: 0)
+    var pendingMove: CGPoint?, moveScheduled = false, lastMoveSent = Date.distantPast
+    var perms: (ax: Bool, screen: Bool, input: Bool)?
+    var monitor: Any?, screenRequested = false
 
-    func installMonitors() {
-        guard !monitorsInstalled, AXIsProcessTrusted() else { return }
-        monitorsInstalled = true
-        NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .keyUp]) { keys.handle($0) }
-        send(["kind": "shortcut-hook", "ok": true])
+    /// At startup, when YomiDesktop's window comes to the front, and after a permission request.
+    func checkPermissions(probeScreen: Bool = false) {
+        let p = (ax: AXIsProcessTrusted(), screen: screenGranted.value ?? CGPreflightScreenCaptureAccess(), input: CGPreflightListenEventAccess())
+        if perms == nil || p != perms! {
+            perms = p
+            send(["kind": "permissions", "accessibility": p.ax, "screen": p.screen, "inputMonitoring": p.input])
+        }
+        if p.ax && monitor == nil {
+            monitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp, .mouseMoved,
+                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .otherMouseDown, .otherMouseUp]) { [weak self] e in self?.handle(e) }
+            send(["kind": "shortcut-hook", "ok": monitor != nil])
+        }
+        // CGPreflightScreenCaptureAccess keeps its first answer until relaunch: ask ScreenCaptureKit instead,
+        // but only once the user asked for the permission (otherwise this could show the system prompt).
+        if probeScreen && !p.screen && screenRequested {
+            Task {
+                do { _ = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true); screenGranted.value = true }
+                catch { return }
+                DispatchQueue.main.async { self.checkPermissions() }
+            }
+        }
     }
 
-    func tick() {
-        let now = Date()
-        if now.timeIntervalSince(lastPerm) > 2 {
-            lastPerm = now
-            let p = (ax: AXIsProcessTrusted(), screen: screenGranted.value ?? CGPreflightScreenCaptureAccess(), input: CGPreflightListenEventAccess())
-            if p != perms || !permsSent {
-                perms = p; permsSent = true
-                send(["kind": "permissions", "accessibility": p.ax, "screen": p.screen, "inputMonitoring": p.input])
-            }
-            installMonitors()
+    func request(_ what: String) {
+        if what == "accessibility" {
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        } else if what == "screen" {
+            screenRequested = true
+            _ = CGRequestScreenCaptureAccess()  // adds YomiDesktop to the Screen Recording list
         }
-        let p = pointer()
-        if p != last, now.timeIntervalSince(lastMove) >= 0.016 {
-            send(["kind": "pointer-move", "x": p.x, "y": p.y]); last = p; lastMove = now
-        }
-        let mouse = CGEventSource.buttonState(.combinedSessionState, button: .left)
-        if mouse && !previousMouse { send(["kind": "pointer-down", "x": p.x, "y": p.y]) }
-        previousMouse = mouse
-        if keys.takeEscape() { send(["kind": "escape"]) }
+        checkPermissions()
+    }
 
-        let enabled = state.enabled
-        let held = enabled && perms.ax && isHeld(scanKey(state.scanKey))
-        if held && !previousHeld { gesture += 1; send(["kind": "shift-down", "gesture": gesture, "x": p.x, "y": p.y]) }
-        if held && (!previousHeld || p != lastScan) {
+    func handle(_ e: NSEvent) {
+        let key = scanKey(state.scanKey)
+        switch e.type {
+        case .keyDown:
+            if e.keyCode == 53 { send(["kind": "escape"]) }
+            if case .key(let code) = key, code == e.keyCode { keyIsDown = true }
+        case .keyUp:
+            if case .key(let code) = key, code == e.keyCode { keyIsDown = false }
+        case .otherMouseDown, .otherMouseUp:
+            if case .mouse(let b) = key, e.buttonNumber == b { keyIsDown = e.type == .otherMouseDown }
+        case .leftMouseDown:
+            let p = pointer(); send(["kind": "pointer-down", "x": p.x, "y": p.y])
+        case .flagsChanged:
+            break
+        default:  // pointer moved
+            queueMove(); return
+        }
+        update(pointer())
+    }
+
+    /// Pointer moves are sent at most every 16 ms; the last position is always sent.
+    func queueMove() {
+        pendingMove = pointer()
+        guard !moveScheduled else { return }
+        moveScheduled = true
+        let wait = max(0, 0.016 - Date().timeIntervalSince(lastMoveSent))
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+            self.moveScheduled = false; self.lastMoveSent = Date()
+            guard let p = self.pendingMove else { return }
+            send(["kind": "pointer-move", "x": p.x, "y": p.y])
+            self.update(p)
+        }
+    }
+
+    func keyChanged() { keyIsDown = false; update(pointer()) }
+
+    func isHeld() -> Bool {
+        guard state.enabled, perms?.ax == true else { return false }
+        switch scanKey(state.scanKey) {
+        case .modifier(let flag): return CGEventSource.flagsState(.combinedSessionState).contains(flag)
+        case .key(let code):
+            // keyUp can be missed (Secure Event Input): the event source state says whether it is still held.
+            if keyIsDown && !CGEventSource.keyState(.combinedSessionState, key: code) { keyIsDown = false }
+            return keyIsDown
+        case .mouse: return keyIsDown
+        case .none: return false
+        }
+    }
+
+    func update(_ p: CGPoint) {
+        let now = isHeld()
+        if now && !held { gesture += 1; send(["kind": "shift-down", "gesture": gesture, "x": p.x, "y": p.y]) }
+        if now && (!held || p != lastScan) {
             sequence += 1
-            let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0  // not read by main.cjs; no AX call here
+            let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0  // not read by main.cjs
             send(["kind": "cursor", "x": p.x, "y": p.y, "pid": pid, "hwnd": 0, "shift": true,
                   "sequence": sequence, "gesture": gesture, "delegated": false])
             worker.submit(Job(point: p, sequence: sequence, gesture: gesture, ocrOnly: false))
             lastScan = p
         }
-        if !held && previousHeld { send(["kind": "shift-up", "gesture": gesture]) }
-        previousHeld = held
-        if now.timeIntervalSince(lastHeart) > 1 { send(["kind": "heartbeat", "busy": worker.busy]); lastHeart = now }
+        if !now && held { send(["kind": "shift-up", "gesture": gesture]) }
+        held = now
     }
 }
 
@@ -507,11 +529,11 @@ signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 AXUIElementSetMessagingTimeout(systemWide, 0.15)
-_ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
 let probe = Probe()
 readCommands()
 worker.start()
 send(["kind": "ready", "protocol": 1])
+probe.checkPermissions()
 DispatchQueue.global().async {
     let ok = (try? VNRecognizeTextRequest().supportedRecognitionLanguages().contains("ja-JP")) ?? false
     send(["kind": "ocr-ready", "available": ok, "language": "ja"])
@@ -521,5 +543,4 @@ NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActiva
         send(["kind": "foreground", "pid": a.processIdentifier, "hwnd": 0])
     }
 }
-Timer.scheduledTimer(withTimeInterval: 0.025, repeats: true) { _ in probe.tick() }
 app.run()

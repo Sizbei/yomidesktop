@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);const host=window.desktopHost;
 let t=I18N.translator('en'),language='en',last=null;
 function setLanguage(next){
   language=I18N.strings[next]?next:'en';t=I18N.translator(language);document.documentElement.lang=language;
-  I18N.apply(document,t);$('language').value=language;if(last)update(last);
+  I18N.apply(document,t);if(/Macintosh/.test(navigator.userAgent))$('autostart-label').textContent=t('autostart.mac');$('language').value=language;if(last)update(last);
 }
 function update(s){
   last=s;
@@ -19,9 +19,8 @@ function update(s){
   $('dictionary-count').textContent=s.dictionaries.length||'—';
   $('dict-description').textContent=s.dictionaries.length?t('dict.count',{n:s.dictionaries.length}):t(s.dictionariesLoaded?'dict.none':'dict.loading');
   $('dictionaries').replaceChildren(...s.dictionaries.map(d=>{const li=document.createElement('li');li.textContent=d.title;return li;}));
-  // macOS: say which permission is missing and open the right System Settings pane.
-  const perms=s.permissions,missing=perms&&(!perms.accessibility||!perms.screen);$('mac-perms').hidden=!missing;
-  if(missing){$('mac-perms-text').textContent=t(perms.accessibility?'perm.needScreen':'perm.needAccessibility');$('perm-ax').hidden=perms.accessibility;$('perm-screen').hidden=perms.screen;}
+  // macOS: the panel shows while a permission is missing.
+  const perms=s.permissions;MacPermissions.render($('mac-perms'),perms&&(!perms.accessibility||!perms.screen)?perms:undefined,t,host);
   $('anki-state').textContent=s.anki;$('ocr-state').textContent=s.ocr||t('ocr.preparing');
 }
 $('language').replaceChildren(...Object.entries(I18N.languages).map(([code,name])=>new Option(name,code)));
@@ -31,8 +30,6 @@ host.command('status').then(s=>{update(s);$('anki-server').value=s.preferences.a
 $('language').onchange=()=>host.command('set-language',{language:$('language').value});
 // macOS names the keys Control and Option.
 if(/Macintosh/.test(navigator.userAgent))for(const [key,label] of [['ctrl','Control'],['alt','Option']]){const b=document.querySelector(`#key-menu button[data-key="${key}"]`);if(b)b.textContent=label;}
-$('perm-ax').onclick=()=>host.command('open-permission',{pane:'accessibility'});
-$('perm-screen').onclick=()=>host.command('open-permission',{pane:'screen'});
 $('toggle').onchange=()=>host.command('toggle',{enabled:$('toggle').checked});
 const closeKeyMenu=()=>{$('key-menu').hidden=true;$('key-capture').hidden=true;removeEventListener('keydown',captureKey,true);removeEventListener('mousedown',captureMouse,true);};
 $('key-label').onclick=()=>{if($('key-menu').hidden)$('key-menu').hidden=false;else closeKeyMenu();};
