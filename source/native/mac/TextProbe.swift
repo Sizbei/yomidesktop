@@ -565,11 +565,12 @@ enum Media {
         let own = Set(state.own.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
         return set.filter { b in !playsApp(bundle, [b]) && !own.contains { b == $0 || b.hasPrefix($0 + ".") } }
     }
-    /// After a media key: did it reach another app (one that was playing stopped)? Then press it again to put that back.
-    /// An app that starts is not counted: it may have started on its own (a notification sound, another page).
+    /// After a media key: did it reach another app? The key is only used when no other app plays, so the one way it
+    /// can go astray is starting a paused player (Music, Spotify): another app starts within 0.6 s. Then press it again
+    /// to put that back. An app that stops is not counted (none was playing).
     static func mediaKeyMissed(_ bundle: String, before: Set<String>, action: String) -> Bool {
         let was = others(bundle, before)
-        guard !was.isEmpty, wait(0.6, until: { !was.isSubset(of: others(bundle, playing())) }) else { return false }
+        guard wait(0.6, until: { !others(bundle, playing()).isSubset(of: was) }) else { return false }
         postPlayPause(); report(action, "\(bundle) media key reached another app, undone"); return true
     }
 
