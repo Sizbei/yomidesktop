@@ -37,7 +37,8 @@ $('language').onchange=()=>host.command('set-language',{language:$('language').v
 // macOS names the keys Control and Option.
 if(/Macintosh/.test(navigator.userAgent))for(const [key,label] of [['ctrl','Control'],['alt','Option']]){const b=document.querySelector(`#key-menu button[data-key="${key}"]`);if(b)b.textContent=label;}
 let browserList=[],browserStatus;
-const renderBrowserImport=()=>BrowserImport.render($('browser-import'),{list:browserList,status:browserStatus,from:'main'},t,host,loadBrowserList);
+// The manual export guide is only a fallback for browsers the app cannot read directly.
+const renderBrowserImport=()=>{BrowserImport.render($('browser-import'),{list:browserList,status:browserStatus,from:'main'},t,host,loadBrowserList);$('yomitan-import').hidden=browserList.length>0;};
 async function loadBrowserList(){browserList=await host.command('browser-import-list').catch(()=>[]);renderBrowserImport();}
 loadBrowserList();addEventListener('focus',loadBrowserList);
 $('import-open').onclick=()=>host.command('open-backup').catch(()=>{});

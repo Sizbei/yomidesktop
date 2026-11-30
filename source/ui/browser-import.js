@@ -11,7 +11,7 @@ window.BrowserImport={
     const mb=bytes=>Math.max(1,Math.round(bytes/1e6)).toLocaleString();
     const s=status||{};
     if(!list.length&&!['done','restored'].includes(s.state)){box.hidden=true;return;}
-    const parts=[el('p',{className:'perm-title',textContent:t('bimport.title')})];
+    const parts=[];
     if(s.state==='done'){
       parts.push(el('p',{className:'good',textContent:t('bimport.done',{browser:s.browser,profile:s.profile,n:s.dictionaries})}));
     }else if(s.state==='restored'){
@@ -35,6 +35,13 @@ window.BrowserImport={
       if(list.length>1)row.append(select);else row.append(el('span',{textContent:select.options[0].text}));
       row.append(button);parts.push(row,note);
     }
-    box.replaceChildren(...parts);box.hidden=false;
+    // A dropdown the user can close if they don't want it; open or closed is remembered per window
+    // (open by default in the setup wizard, closed in the main window).
+    const key='bimport-open-'+from;let open=from==='wizard';
+    try{const saved=localStorage.getItem(key);if(saved!==null)open=saved==='1';}catch{}
+    const details=el('details',{className:'bimport',open});
+    details.append(el('summary',{className:'perm-title',textContent:t('bimport.title')}),...parts);
+    details.addEventListener('toggle',()=>{try{localStorage.setItem(key,details.open?'1':'0');}catch{}});
+    box.replaceChildren(details);box.hidden=false;
   },
 };
