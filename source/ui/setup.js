@@ -105,6 +105,7 @@ $('anki-check').onclick=()=>checkAnki();
 $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText('2055492159');$('copy-code').textContent=t('setup.copied');}catch{$('copy-code').textContent=t('setup.copyFail');}};
 document.querySelectorAll('[data-link]').forEach(b=>{b.onclick=()=>host.command('open-link',{id:b.dataset.link});});
 // Leave the wizard at any step (not while installing): the main window opens.
+if(!isMac)$('close-setup').hidden=true;
 $('close-setup').onclick=()=>{if(!busy)host.command('finish-setup',{}).catch(()=>{});};
 // macOS: copy Yomitan's dictionaries and settings from a browser profile (re-checked when the window gets focus,
 // e.g. after quitting the browser).

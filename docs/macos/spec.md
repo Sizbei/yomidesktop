@@ -44,7 +44,7 @@ The helper reads these commands from stdin: `{pids,enabled,extent,ocr,scanKey}`,
 
 ## Native helper design (Swift, single file, AppKit + ApplicationServices + Vision + ScreenCaptureKit)
 
-1. **Permissions.** At startup it calls `AXIsProcessTrustedWithOptions` with the prompt option and `CGPreflightScreenCaptureAccess()`. Without Accessibility it cannot read text or use the event tap. It emits `permissions` and keeps polling every 2 s. Once Accessibility is granted it installs the tap with no restart. Screen Recording is requested with `CGRequestScreenCaptureAccess()` the first time OCR runs, not at startup.
+1. **Permissions.** At startup it only checks `AXIsProcessTrusted()` and `CGPreflightScreenCaptureAccess()`, with no prompt. The Accessibility prompt (`AXIsProcessTrustedWithOptions` with the prompt option) is shown only when the app sends `{requestPermission:'accessibility'}` from the setup wizard. Without Accessibility it cannot read text or use the event tap. It emits `permissions` at startup, on window focus, after a request, and when a capture shows the grant changed; there is no timer. Once Accessibility is granted it installs the tap with no restart. Screen Recording is requested with `CGRequestScreenCaptureAccess()` the first time OCR runs, not at startup.
 2. **Input.** A listen-only `CGEventTap` (`.cgSessionEventTap`, `.listenOnly`) on `flagsChanged`, `keyDown`, `keyUp`, `leftMouseDown`, `otherMouseDown/Up` and `mouseMoved/…Dragged`. It never modifies or swallows an event, and it records nothing typed: only the scan key and Esc are matched. Scan key mapping from the Windows VK codes `main.cjs` already sends:
    - `0x10` Shift → `.maskShift`, `0x11` Ctrl → `.maskControl`, `0x12` Alt → `.maskAlternate` (shown to the user as Option).
    - `0x04` middle → mouse button 2, `0x05`/`0x06` side buttons → mouse buttons 3/4.
@@ -86,7 +86,7 @@ The helper reads these commands from stdin: `{pids,enabled,extent,ocr,scanKey}`,
 - `source/package.json` gets `devDependencies: electron@45.2.3` (the version the Windows build pins) and `@electron/packager`, plus these scripts:
   - `build:mac-native`: `swiftc -O` for arm64 and x86_64, then `lipo` into a universal `native/TextProbe-mac`.
   - `start`: `electron .`
-  - `package:mac`: packager → `YomiDesktop.app`, with the helper copied into `Contents/Resources/app/native/`, then an ad-hoc `codesign --deep -s -`.
+  - `package:mac`: packager → `YomiDesktop.app`, with the helper copied into `Contents/Resources/app/native/`, then inside-out signing with a stable identity (`YomiDesktop Local`, ad-hoc `-` only if it is missing): the Mach-O files in `Contents/Frameworks`, the helper `.app` bundles, the `.framework` bundles, `TextProbe-mac`, then the app, followed by `codesign --verify --deep --strict`, which fails the build if it does not pass. See [plan-5-hardening.md](plan-5-hardening.md).
 - The macOS TCC permission is attributed to the responsible app, which is `YomiDesktop.app` (or the terminal or Electron in dev runs), not the helper. Grant both permissions to YomiDesktop.
 
 ## Out of scope for this port (possible follow-ups)
