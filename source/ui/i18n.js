@@ -8,7 +8,7 @@ en:{
   // Main window
   'loading':'Loading dictionaries…','loading.import':'Installing your dictionaries…',
   'switch.title':'Turn YomiDesktop on or off','on':'On','paused':'Paused',
-  'hero':'Point at a word and hold','key.title':'Change key','key.menu':'Key:','key.other':'Other…',
+  'hero':'Point at a word and hold','hero.sub':'The popup appears next to the word. Press again or Esc to close.','key.title':'Change key','key.menu':'Key:','key.other':'Other…',
   'key.capture':'Press the key or the mouse side button you want to use. Better a key that doesn’t type letters, like F2. <kbd>Esc</kbd> cancels.',
   'mouse.middle':'Middle click','mouse.back':'Mouse 4','mouse.forward':'Mouse 5',
   'perm.title':'macOS permissions','perm.accessibility':'Accessibility','perm.accessibilityWhy':'Needed: reads the text under the pointer and notices your key.','perm.screen':'Screen Recording','perm.screenWhy':'For images, video and games (OCR). Nothing is saved or sent.','perm.allow':'Allow…','perm.allowed':'✓ Allowed','perm.hint':'Click Allow, turn on YomiDesktop in the list that opens, then come back to this window. macOS may ask to reopen YomiDesktop.','perm.done':'All set.',
@@ -67,7 +67,7 @@ en:{
 it:{
   'loading':'Caricamento dei dizionari…','loading.import':'Installazione dei tuoi dizionari…',
   'switch.title':'Accendi o spegni YomiDesktop','on':'Attivo','paused':'In pausa',
-  'hero':'Punta la parola e tieni premuto','key.title':'Cambia tasto','key.menu':'Tasto:','key.other':'Altro…',
+  'hero':'Punta la parola e tieni premuto','hero.sub':'Il popup appare accanto alla parola. Premi di nuovo o Esc per chiudere.','key.title':'Cambia tasto','key.menu':'Tasto:','key.other':'Altro…',
   'key.capture':'Premi il tasto o il tasto laterale del mouse che vuoi usare. Meglio un tasto che non scrive, come F2. <kbd>Esc</kbd> annulla.',
   'mouse.middle':'Clic centrale','mouse.back':'Mouse 4','mouse.forward':'Mouse 5',
   'perm.title':'Permessi di macOS','perm.accessibility':'Accessibilità','perm.accessibilityWhy':'Necessario: legge il testo sotto il puntatore e riconosce il tuo tasto.','perm.screen':'Registrazione schermo','perm.screenWhy':'Per immagini, video e giochi (OCR). Niente viene salvato o inviato.','perm.allow':'Consenti…','perm.allowed':'✓ Consentito','perm.hint':'Clicca Consenti, attiva YomiDesktop nell’elenco che si apre e torna a questa finestra. macOS potrebbe chiedere di riaprire YomiDesktop.','perm.done':'Tutto pronto.',
