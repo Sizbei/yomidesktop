@@ -8,7 +8,7 @@
   "scripts": {
     "build:mac-native": "sh native/mac/build.sh",
     "start": "electron .",
-    "test": "node --test tests/core.test.cjs tests/popup-session.test.cjs tests/mac-ocr.test.cjs tests/browser-import.test.cjs",
+    "test": "node --test tests/core.test.cjs tests/popup-session.test.cjs tests/mac-ocr.test.cjs tests/browser-import.test.cjs tests/video-pause.test.cjs",
     "package:mac": "sh native/mac/package.sh"
   },
   "devDependencies": {

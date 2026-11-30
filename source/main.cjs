@@ -9,6 +9,7 @@ const {PopupSession}=require('./popup-session.cjs');
 const I18N=require('./ui/i18n.js');
 const selfInstall=require('./install.cjs');
 const browserImports=require('./browser-import.cjs');
+const videoPause=require('./video-pause.cjs');
 const root=process.env.YOMIDESKTOP_ROOT||(app.isPackaged?path.dirname(process.execPath):path.resolve(__dirname,'..'));
 const isMac=process.platform==='darwin';
 // macOS: the play/pause key must reach the video YomiDesktop paused, never YomiDesktop's own pronunciation audio.
@@ -49,7 +50,7 @@ function safeWeb(w){
   w.webContents.setWindowOpenHandler(({url})=>{if(url.startsWith(`chrome-extension://${extensionId}/`)){openEnginePage(url);return {action:'deny'};}if(/^https?:\/\//.test(url))shell.openExternal(url);return {action:'deny'};});
   w.webContents.on('will-navigate',(event,url)=>{if(url.startsWith('file:')&&!/\.html([?#]|$)/i.test(url)){event.preventDefault();return;}// a dropped file must not replace the page or open a "Save as" box
   if(!url.startsWith('file:')&&!url.startsWith(`chrome-extension://${extensionId}/`)){event.preventDefault();if(/^https?:\/\//.test(url))shell.openExternal(url);}});
-  w.webContents.on('render-process-gone',(_event,details)=>{log('renderer-gone',details.reason);dbBusy=false;if(!shuttingDown){setStatus(phase('phase.restart'));w.webContents.reload();}});
+  w.webContents.on('render-process-gone',(_event,details)=>{log('renderer-gone',details.reason);if(w===engine)dbBusy=false;if(!shuttingDown){setStatus(phase('phase.restart'));w.webContents.reload();}});
 }
 function windowOptions(extra={}){return {show:false,icon:path.join(__dirname,'extension','images','icon128.png'),backgroundColor:'#1d2027',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,spellcheck:false,backgroundThrottling:false},...extra};}
 function showPage(page){const [width,height]=page==='setup.html'?[680,730]:[460,830];const b=mainWindow.getBounds();mainWindow.setMinimumSize(page==='setup.html'?540:400,480);if(b.width!==width||b.height!==height)mainWindow.setBounds({x:b.x+Math.round((b.width-width)/2),y:b.y,width,height});mainWindow.loadFile(path.join(__dirname,'ui',page));}
@@ -60,7 +61,9 @@ function createMain(){
   showPage(preferences.setupDone?'index.html':'setup.html');
   mainWindow.on('close',e=>{if(!shuttingDown&&!testMode){e.preventDefault();mainWindow.hide();}});
   mainWindow.webContents.on('did-finish-load',()=>mainWindow.webContents.send('desktop:status',status));
-  if((!process.argv.includes('--background')||!preferences.setupDone)&&!testMode)mainWindow.show();
+  // macOS ignores the login item's args: a start at login is recognised by wasOpenedAtLogin (logged for a manual check).
+  const openedAtLogin=isMac&&Boolean(app.getLoginItemSettings().wasOpenedAtLogin);if(isMac)log('opened-at-login',String(openedAtLogin));
+  if((!(process.argv.includes('--background')||openedAtLogin)||!preferences.setupDone)&&!testMode)mainWindow.show();
 }
 let trayIcons;
 function refreshTray(){
@@ -124,10 +127,15 @@ async function finishBrowserImport(){
   preferences.cardsVersion=2;savePrefs();  // the browser's Anki settings are kept: no one-time mapping over them
   setStatus({browserImport:{...summary,state:'done'},dictionaries:await bridge('dictionaries')});
 }
+let relaunching=false;
 function relaunch(extra=[]){
-  shuttingDown=true;
-  app.relaunch({args:[...process.argv.slice(1).filter(a=>a!=='--background'&&a!=='--apply-browser-import'),...extra]});
-  app.exit(0);
+  if(relaunching)return;relaunching=true;shuttingDown=true;
+  // The pending resume goes out first; the helper finishes it and exits (killed after 3 s), then the new instance starts.
+  video.quitting();
+  videoPause.stopChild(native,()=>{
+    app.relaunch({args:[...process.argv.slice(1).filter(a=>a!=='--background'&&a!=='--apply-browser-import'),...extra]});
+    app.exit(0);
+  });
 }
 async function startEngine(){
   const ext=await session.defaultSession.extensions.loadExtension(path.join(__dirname,'extension'),{allowFileAccess:true});extensionId=ext.id;
@@ -166,13 +174,9 @@ let popupOpen=false;
 const popupVisible=()=>Boolean(popupOpen&&popup&&!popup.isDestroyed());
 // macOS keeps windows on screen, so there the popup is really hidden (a panel still takes clicks after showInactive).
 function parkPopup(){if(isMac){popup.hide();return;}const b=popup.getBounds();popup.setBounds({x:-32000,y:-32000,width:b.width,height:b.height});}
-function hidePopup(){popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&popupOpen){popupOpen=false;parkPopup();}vlcBridge?.release();resumeVideo();}
-// macOS: the video under the word pauses while its popup is open (TextProbe.swift, Media). It plays again once the
-// popup is closed and the scan key is up, so moving across blank space with the key held does not restart it.
-let scanKeyHeld=false,videoPauseAsked=false,videoPaused=null;  // videoPaused: what the helper reports as paused
-function mediaCommand(action,pid){if(native?.stdin?.writable)native.stdin.write(JSON.stringify({media:{action,pid}})+'\n');}
-function pauseVideo(pid){if(!isMac||!preferences.pauseVideo||!pid)return;videoPauseAsked=true;mediaCommand('pause',pid);}
-function resumeVideo(){if(!videoPauseAsked||popupOpen||scanKeyHeld||!native?.stdin?.writable)return;videoPauseAsked=false;if(native?.stdin?.writable)native.stdin.write(JSON.stringify({media:{action:'resume',known:videoPaused}})+'\n');return true;}
+function hidePopup(){popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&popupOpen){popupOpen=false;parkPopup();}vlcBridge?.release();video.popupHidden();}
+// macOS: the video under the word pauses while its popup is open (video-pause.cjs, TextProbe.swift Media).
+const video=videoPause.create({send:cmd=>{if(!native?.stdin?.writable)return false;native.stdin.write(JSON.stringify(cmd)+'\n');return true;},enabled:()=>isMac&&Boolean(preferences.pauseVideo)});
 const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
 // True while a dictionary is deleted or written: the database is locked and lookups would wait for minutes.
 let dbBusy=false;let browserCopying=false;
@@ -204,7 +208,7 @@ async function lookup(raw){
     const p=toDip({x:source.x,y:source.y});
     const a=source.rect?toDipRect({x:Math.round(source.rect.x),y:Math.round(source.rect.y),width:Math.round(source.rect.width),height:Math.round(source.rect.height)}):{...p,width:1,height:1};
     const area=screen.getDisplayNearestPoint(p).workArea;
-    const wasVisible=popup.isVisible();popup.setBounds(placePopup(a,popupSize,area));if(!wasVisible){popup.showInactive();pauseVideo(source.pid);}popupOpen=true;popup.moveTop();
+    const wasVisible=popup.isVisible();popup.setBounds(placePopup(a,popupSize,area));if(!wasVisible)popup.showInactive();popupOpen=true;video.popupShown(wasVisible?0:source.pid);popup.moveTop();
     debugLog('popup-show',`wasVisible ${wasVisible} nowVisible ${popup.isVisible()} ${JSON.stringify(popup.getBounds())}`);
     popupSession.shown(anchor);
     lastUnsupported='';setStatus({...readyPhase(),lastLookupMs:Date.now()-started});
@@ -222,11 +226,11 @@ function startNative(){
   const lines=readline.createInterface({input:native.stdout});
   lines.on('line',line=>{let event;try{event=JSON.parse(line);}catch{return;}
     switch(event.kind){
-      case 'ready':popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();resumeVideo();break;
+      case 'ready':popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();video.helperReady();break;
       case 'shortcut-hook':log('shortcut-hook',event.ok?'ready':'polling-fallback');break;
       case 'ocr-ready':status.ocrAvailable=Boolean(event.available);setStatus({ocr:ocrText()});log('ocr-ready',event.available?'ja':'unavailable');break;
-      case 'shift-down':scanKeyHeld=true;popupSession.shiftDown(event.gesture);debugLog('key-down',`gesture ${event.gesture} closes ${popupSession.suppressed===event.gesture}`);break;
-      case 'shift-up':scanKeyHeld=false;debugLog('key-up',`gesture ${event.gesture}`);resumeVideo();break;
+      case 'shift-down':video.keyDown();popupSession.shiftDown(event.gesture);debugLog('key-down',`gesture ${event.gesture} closes ${popupSession.suppressed===event.gesture}`);break;
+      case 'shift-up':debugLog('key-up',`gesture ${event.gesture}`);video.keyUp();break;
       case 'pointer-move':popupSession.pointer(toDip({x:event.x,y:event.y}));break;
       case 'owner-attached':{const key=String(event.window),resolve=ownerRequests.get(key);if(resolve){ownerRequests.delete(key);resolve(event.ok);}break;}
       case 'cursor':{
@@ -255,11 +259,11 @@ function startNative(){
       case 'permissions':setStatus({permissions:{accessibility:Boolean(event.accessibility),screen:Boolean(event.screen)}});log('permissions',JSON.stringify(event));break;
       case 'heartbeat':if(event.busy){if(!nativeBusySince)nativeBusySince=Date.now();}else nativeBusySince=0;break;
       case 'provider-error':log('provider-error',event.error);break;
-      case 'media-paused':videoPaused=event.paused||null;if(videoPaused)videoPauseAsked=true;break;
+      case 'media-paused':video.helperEvent(event);break;
       case 'raise-app':log('raise-anki',event.result);break;
     }
   });
-  native.on('exit',()=>{scanKeyHeld=false;hidePopup();setStatus({native:false});if(!shuttingDown){log('native-restart');setTimeout(startNative,1000);}});
+  native.on('exit',()=>{video.helperExited();hidePopup();setStatus({native:false});if(!shuttingDown){log('native-restart');setTimeout(startNative,1000);}});
 }
 // Setup wizard and repair: download and import suggested dictionaries, one at a time. Two imports of the same
 // dictionary running together both write it (it then shows twice), so a request made while one runs gets its result.
@@ -300,7 +304,7 @@ async function handleCommand(event,name,payload={}){
       setStatus({setupProgress:{...status.setupProgress,part:Math.max(0,Math.min(1,Number(payload.part)||0))}});return true;}
     case 'status':return {...status,ocr:ocrText(),scanKeyLabel:scanKey().label,preferences:{...preferences,ankiKey:undefined},version:app.getVersion()};
     case 'toggle':toggleEnabled(payload.enabled);return status;
-    case 'pause-video-toggle':preferences.pauseVideo=Boolean(payload.enabled);savePrefs();if(!preferences.pauseVideo)resumeVideo();return true;
+    case 'pause-video-toggle':preferences.pauseVideo=Boolean(payload.enabled);savePrefs();if(!preferences.pauseVideo)video.resume();return true;
     case 'ocr-toggle':preferences.ocrEnabled=Boolean(payload.enabled);savePrefs();sendOwnPids();setStatus({ocr:ocrText()});return true;
     case 'settings':openEnginePage(`chrome-extension://${extensionId}/settings.html`);return true;
     // Settings and dictionaries exported from Yomitan in a browser are imported with Yomitan's own Backup section.
@@ -435,7 +439,11 @@ else{
   ipcMain.on('desktop:subtitle-hit',(e,payload)=>{if(vlcBridge?.owns(e.sender))lookup(payload);});
   app.on('window-all-closed',()=>{});
   app.on('activate',()=>mainWindow?.show());
-  app.on('before-quit',()=>{shuttingDown=true;scanKeyHeld=false;popupOpen=false;const resuming=resumeVideo();popupSession.reset();clearInterval(watchdog);globalShortcut.unregisterAll();vlcBridge?.close();if(native){native.stdin?.end();if(!resuming)native.kill();}});
+  // A resume just sent is waited for: quitting stops once, the helper finishes and exits (killed after 3 s), then quit again.
+  let quitAfterHelper=false;
+  app.on('before-quit',e=>{if(quitAfterHelper)return;shuttingDown=true;popupOpen=false;const resuming=video.quitting();popupSession.reset();clearInterval(watchdog);globalShortcut.unregisterAll();vlcBridge?.close();
+    const child=native;if(resuming&&child&&child.exitCode===null&&child.signalCode===null){quitAfterHelper=true;e.preventDefault();videoPause.stopChild(child,()=>app.quit());return;}
+    if(child){child.stdin?.end();child.kill();}});
   app.whenReady().then(async()=>{
     if(browserImport?.state==='restored')setStatus({browserImport:{state:'restored',browser:browserImport.browser,profile:browserImport.profile}});
     Menu.setApplicationMenu(isMac?Menu.buildFromTemplate([{role:'appMenu'},{role:'editMenu'},{role:'windowMenu'}]):null);createMain();if(!testMode){createTray();leaveOldLauncher();}
@@ -446,7 +454,7 @@ else{
       }else await startEngine();
       if(testMode){await require(process.env.YOMIDESKTOP_INSTALL_SMOKE?'./tests/install-smoke.cjs':process.env.YOMIDESKTOP_SETUP_TEST?'./tests/setup-smoke.cjs':process.env.YOMIDESKTOP_POPUP_BUTTONS?'./tests/popup-buttons.cjs':'./tests/integration.cjs').run({app,engine,popup,popupSession,popupVisible,bridge,lookup,data,root,status,mainWindow});const stale=path.join(data,'self-test-error.txt');if(fs.existsSync(stale))fs.unlinkSync(stale);app.quit();return;}
       if(!isMac){const {VlcBridge}=require('./vlc.cjs');vlcBridge=new VlcBridge({root,data,source:__dirname,createWindow:(opts)=>{const w=new BrowserWindow(windowOptions(opts));safeWeb(w);return w;},attachOwner:(w,target)=>new Promise(resolve=>{if(!native?.stdin?.writable){resolve(false);return;}const hwnd=Number(w.getNativeWindowHandle().readBigUInt64LE(0)),key=String(hwnd);ownerRequests.set(key,resolve);sendOwnPids();native.stdin.write(JSON.stringify({ownerWindow:hwnd,owner:target.hwnd})+'\n');setTimeout(()=>{if(ownerRequests.delete(key))resolve(false);},1500);}),setStatus,lookup,hidePopup,screen,dialog,log});await vlcBridge.start();}
-      startNative();log('application-ready');watchdog=setInterval(()=>{if(nativeBusySince&&Date.now()-nativeBusySince>7000){log('provider-timeout');nativeBusySince=0;native?.kill();}},1000);
+      startNative();log('application-ready');watchdog=setInterval(()=>{if(nativeBusySince&&Date.now()-nativeBusySince>7000){log('provider-timeout');nativeBusySince=0;if(isMac)videoPause.killChild(native);else native?.kill();}},1000);
     }catch(e){log('startup-error',e.stack||errorMessage(e));setStatus({phase:errorMessage(e),phaseKey:null,ready:false,error:true});if(testMode){fs.writeFileSync(path.join(data,'self-test-error.txt'),e.stack||String(e));app.exit(1);}else mainWindow.show();}
   });
 }
