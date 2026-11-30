@@ -43,9 +43,19 @@ function world(){
 const isBrowserData=(w)=>DATA_DIRS.every(d=>w.read(`app/profile/${d}/data.ldb`)==='browser '+d);
 const isMine=(w)=>w.read(`app/profile/${DATA_DIRS[0]}/data.ldb`)==='mine '+DATA_DIRS[0]&&w.read(`app/profile/${DATA_DIRS[2]}/data.ldb`)==='mine '+DATA_DIRS[2]&&w.read(`app/profile/${DATA_DIRS[1]}/data.ldb`)===null;
 
-test('a copy is refused while the browser is open',async()=>{
+test('a copy works while the browser is open when its files do not change',async()=>{
   const w=world();fs.writeFileSync(path.join(w.root,'browser/SingletonLock'),'');
-  await assert.rejects(stage(w.candidate,w.importRoot),{code:'browser-running'});
+  await stage(w.candidate,w.importRoot);assert.equal(applyPending(w.profile,w.importRoot).state,'verifying');assert(isBrowserData(w));
+});
+test('a browser write during the copy discards it and copies again',async()=>{
+  const w=world();const file=path.join(w.candidate.path,DATA_DIRS[0],'000003.log');
+  await stage(w.candidate,w.importRoot,{hooks:{copied:a=>{if(a===1)fs.writeFileSync(file,'written during copy');}}});
+  assert.equal(w.read(`app/browser-import/staging/${DATA_DIRS[0]}/000003.log`),'written during copy');
+});
+test('a browser that keeps writing gives up after the attempts, leaving nothing staged',async()=>{
+  const w=world();const file=path.join(w.candidate.path,DATA_DIRS[0],'000003.log');let n=0;
+  await assert.rejects(stage(w.candidate,w.importRoot,{attempts:2,hooks:{copied:()=>fs.writeFileSync(file,'write '+(++n))}}),{code:'changed'});
+  assert(!fs.existsSync(path.join(w.importRoot,'staging')));assert(!fs.existsSync(path.join(w.importRoot,'pending.json')));
 });
 test('stage copies only the three folders (no LOCK) and apply swaps them in, keeping a backup',async()=>{
   const w=world();await stage(w.candidate,w.importRoot);

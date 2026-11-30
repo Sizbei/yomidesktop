@@ -24,16 +24,12 @@ window.BrowserImport={
       const chosen=()=>list.find(c=>c.id===select.value)||list[0];
       const note=el('p',{className:'hint'});
       const button=el('button',{type:'button',textContent:t('bimport.copy')});
-      const update=()=>{
-        const c=chosen();button.disabled=c.running;
-        note.textContent=c.running?t('bimport.quit',{browser:c.browser}):t(c.hasSettings?'bimport.note':'bimport.noteNoSettings');
-        note.classList.toggle('bad',c.running);
-      };
+      const update=()=>{const c=chosen();note.textContent=t(c.hasSettings?'bimport.note':'bimport.noteNoSettings',{browser:c.browser});note.classList.remove('bad');};
       select.onchange=update;update();
       button.onclick=async()=>{
         button.disabled=true;
         const r=await host.command('browser-import',{id:chosen().id,from}).catch(()=>({ok:false,code:'failed'}));
-        if(!r.ok){note.textContent=t('bimport.err.'+(['browser-running','no-space','changed','busy'].includes(r.code)?r.code:'failed'),{browser:chosen().browser});note.classList.add('bad');button.disabled=false;refresh?.();}
+        if(!r.ok){note.textContent=t('bimport.err.'+(['no-space','changed','busy'].includes(r.code)?r.code:'failed'),{browser:chosen().browser});note.classList.add('bad');button.disabled=false;refresh?.();}
       };
       const row=el('div',{className:'bimport-row'});
       if(list.length>1)row.append(select);else row.append(el('span',{textContent:select.options[0].text}));

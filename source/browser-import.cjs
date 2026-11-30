@@ -72,7 +72,7 @@ function listFiles(dir,base=dir,out={}){
   if(!isDir(dir))return out;
   for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
     const full=path.join(dir,entry.name);
-    if(entry.isDirectory())listFiles(full,base,out);else if(entry.isFile()&&entry.name!=='LOCK')out[path.relative(base,full)]=fs.statSync(full).size;
+    if(entry.isDirectory())listFiles(full,base,out);else if(entry.isFile()&&entry.name!=='LOCK'){const st=fs.statSync(full);out[path.relative(base,full)]=`${st.size}:${st.mtimeMs}`;}
   }
   return out;
 }
@@ -89,25 +89,32 @@ async function copyTree(from,to){
  * Copies the browser's Yomitan folders into <importRoot>/staging and records the journal (step 0).
  * @returns {{dictionariesBytes:number}}
  */
-async function stage(candidate,importRoot,{freeBytes,from='main'}={}){
-  if(browserRunning(candidate.path))throw Object.assign(new Error('browser-running'),{code:'browser-running'});
+async function stage(candidate,importRoot,{freeBytes,from='main',attempts=3,hooks={}}={}){
   const needed=folderBytes(path.join(candidate.path,DATA_DIRS[0]))*1.2;
   if(freeBytes!==undefined&&freeBytes<needed)throw Object.assign(new Error('no-space'),{code:'no-space'});
   if(exists(path.join(importRoot,'pending.json')))throw Object.assign(new Error('pending'),{code:'pending'});
   // Data set aside by an earlier copy that was not put back yet must never be deleted here.
   if(exists(path.join(importRoot,'backup.new')))throw Object.assign(new Error('pending'),{code:'pending'});
-  const staging=path.join(importRoot,'staging');rm(staging);
-  const before=Object.fromEntries(DATA_DIRS.map(d=>[d,listFiles(path.join(candidate.path,d))]));
-  try{
-    for(const d of DATA_DIRS)if(isDir(path.join(candidate.path,d)))await copyTree(path.join(candidate.path,d),path.join(staging,d));
-    // The source must not have changed while it was copied, and the copy must match it.
-    for(const d of DATA_DIRS){
-      const after=JSON.stringify(listFiles(path.join(candidate.path,d))),copy=JSON.stringify(listFiles(path.join(staging,d)));
-      if(after!==JSON.stringify(before[d])||copy!==after)throw Object.assign(new Error('changed'),{code:'changed'});
-    }
-    const db=path.join(staging,DATA_DIRS[0]);
-    if(!exists(path.join(db,'CURRENT'))||!fs.readdirSync(db).some(n=>n.startsWith('MANIFEST-')))throw Object.assign(new Error('incomplete'),{code:'incomplete'});
-  }catch(e){rm(staging);throw e;}
+  const staging=path.join(importRoot,'staging');
+  // The browser may stay open: its Yomitan writes these files only while installing dictionaries or saving
+  // settings. A copy counts only if no source file changed (name, size, time) while it was taken; otherwise it is
+  // thrown away and taken again. The check after the next start (and its rollback) remains the last guard.
+  for(let attempt=1;;attempt++){
+    rm(staging);
+    const before=Object.fromEntries(DATA_DIRS.map(d=>[d,listFiles(path.join(candidate.path,d))]));
+    try{
+      for(const d of DATA_DIRS)if(isDir(path.join(candidate.path,d)))await copyTree(path.join(candidate.path,d),path.join(staging,d));
+      await hooks.copied?.(attempt);
+      for(const d of DATA_DIRS){
+        const after=listFiles(path.join(candidate.path,d)),copy=listFiles(path.join(staging,d));
+        const sizes=o=>JSON.stringify(Object.fromEntries(Object.entries(o).map(([k,v])=>[k,v.split(':')[0]])));
+        if(JSON.stringify(after)!==JSON.stringify(before[d])||sizes(copy)!==sizes(after))throw Object.assign(new Error('changed'),{code:'changed'});
+      }
+      const db=path.join(staging,DATA_DIRS[0]);
+      if(!exists(path.join(db,'CURRENT'))||!fs.readdirSync(db).some(n=>n.startsWith('MANIFEST-')))throw Object.assign(new Error('incomplete'),{code:'incomplete'});
+      break;
+    }catch(e){rm(staging);if(e.code!=='changed'||attempt>=attempts)throw e;await new Promise(r=>setTimeout(r,1500));}
+  }
   writeJson(path.join(importRoot,'pending.json'),{step:0,from,browser:candidate.browser,profile:candidate.profile,hasSettings:candidate.hasSettings,stagedAt:new Date().toISOString()});
   return {dictionariesBytes:folderBytes(path.join(staging,DATA_DIRS[0]))};
 }
