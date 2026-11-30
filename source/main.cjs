@@ -117,6 +117,7 @@ async function finishBrowserImport(){
   await bridge('normalizeImported');await bridge('notify');
   const summary={browser:browserImport.browser,profile:browserImport.profile,dictionaries:dictionaries.length};
   browserImports.commit(importRoot,summary);log('browser-import-done',JSON.stringify(summary));
+  preferences.cardsVersion=2;savePrefs();  // the browser's Anki settings are kept: no one-time mapping over them
   setStatus({browserImport:{...summary,state:'done'},dictionaries:await bridge('dictionaries')});
 }
 function relaunch(extra=[]){
@@ -131,8 +132,8 @@ async function startEngine(){
   session.defaultSession.serviceWorkers.on('console-message',(_event,d)=>{if(d.level===3)log('engine-worker-error',d.message);});
   await engine.loadURL(`chrome-extension://${extensionId}/desktop/bridge.html`);await waitFor(engine,'Boolean(window.yomiBridge)');
   await importData();
-  if(browserImport?.state==='verifying'){preferences.cardsVersion=2;savePrefs();}
-  if(preferences.cardsVersion!==2){
+  // During a browser copy's check the browser's Anki settings stay as they are (recorded only once the copy is kept).
+  if(preferences.cardsVersion!==2&&browserImport?.state!=='verifying'){
     // One-time switch to the Firefox Yomitan card settings (plus frequency/source in Notes).
     await bridge('setOptions',anki.applyMapping(await bridge('options'),preferences.ankiServer,preferences.ankiKey,preferences.ankiDeck,{model:preferences.ankiModel,autoMeaning:preferences.ankiAutoMeaning,notes:t('anki.notes')}));
     preferences.cardsVersion=2;savePrefs();
@@ -196,7 +197,8 @@ async function lookup(raw){
     popupSession.shown(anchor);
     lastUnsupported='';setStatus({...readyPhase(),lastLookupMs:Date.now()-started});
     // Opt-in only (YOMIDESKTOP_DEBUG=1): which reader answered. Looked-up text is never logged otherwise.
-    if(process.env.YOMIDESKTOP_DEBUG)log('lookup-debug',`${source.provider} ${source.source} ${Array.from(source.query).slice(0,6).join('')} ${result.count} ${Date.now()-started}ms`);
+    // Timing: reader queue + reading (helper), then dictionary lookup and rendering (popup) until shown.
+    if(process.env.YOMIDESKTOP_DEBUG)log('lookup-debug',`${source.provider} ${source.source} ${Array.from(source.query).slice(0,6).join('')} ${result.count} reader-wait ${raw.readerMs?.wait??'?'}ms read ${raw.readerMs?.read??'?'}ms lookup+render ${Date.now()-started}ms`);
     vlcBridge?.hold(source);
   }catch(e){if(id!==requestId)return;hidePopup();log('lookup-error',errorMessage(e));setStatus(phase('phase.failed',{key:scanKey().label}));}
 }
@@ -231,7 +233,7 @@ function startNative(){
           popupSession.empty();
           const source=String(event.data.source||'App'),key=source+':'+event.data.reason;
           if(key!==lastUnsupported){lastUnsupported=key;log('text-unavailable',source+' '+event.data.reason);setStatus(preferences.ocrEnabled?phase('phase.noText'):phase('phase.noDirect',{source}));}
-        }else if(event.data)lookup({...event.data,nativeGesture:event.gesture,nativeSequence:event.sequence});else popupSession.empty();
+        }else if(event.data)lookup({...event.data,nativeGesture:event.gesture,nativeSequence:event.sequence,readerMs:{wait:event.waitMs,read:event.readMs}});else popupSession.empty();
         break;
       }
       case 'escape':if(popupSession.active||popupVisible())hidePopup();break;
@@ -390,7 +392,7 @@ function leaveOldLauncher(){
 }
 // Only the process holding the single-instance lock may touch the profile folders. After a browser copy the app
 // relaunches itself: the new process waits up to 5 s for the old one to release the lock.
-let gotLock=testMode||app.requestSingleInstanceLock();
+let gotLock=app.requestSingleInstanceLock()||testMode;
 if(!gotLock&&process.argv.includes('--apply-browser-import')){const wait=new Int32Array(new SharedArrayBuffer(4));const end=Date.now()+5000;while(!gotLock&&Date.now()<end){Atomics.wait(wait,0,0,100);gotLock=app.requestSingleInstanceLock();}}
 // macOS: a copy of Yomitan from a browser (staged by 'browser-import') replaces the engine's data folders now,
 // before the extension or any storage is opened. No lock (another YomiDesktop runs) or self-test: nothing is touched.

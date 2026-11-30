@@ -102,3 +102,34 @@ test('a start that keeps failing at verification restores on the next start',asy
   assert.equal(applyPending(w.profile,w.importRoot).state,'restored');       // attempt 2: give up, data back
   assert(isMine(w));
 });
+
+// Exhaustive: crash at every single file operation (moves and deletes), then keep starting the app.
+function countOps(run){let n=0;run({op:()=>{n++;}});return n;}
+async function crashWorld(){const w=world();await stage(w.candidate,w.importRoot);return w;}
+test('a crash at any file operation during a failed copy never loses YomiDesktop data',async()=>{
+  const failedCopy=(w,hooks)=>{let r=applyPending(w.profile,w.importRoot,hooks);if(r?.state==='verifying'){markRestore(w.importRoot,'check failed');r=applyPending(w.profile,w.importRoot,hooks);}return r;};
+  const w0=await crashWorld();const total=countOps(h=>failedCopy(w0,h));
+  assert(total>=8,'ops counted: '+total);
+  for(let k=1;k<=total;k++){
+    const w=await crashWorld();let n=0;
+    assert.throws(()=>failedCopy(w,{op:()=>{if(++n===k)throw new Error('crash at op '+k);}}));
+    for(let i=0;i<4;i++){const r=applyPending(w.profile,w.importRoot);if(!r)break;if(r.state==='verifying')markRestore(w.importRoot,'check failed');}
+    assert(isMine(w),'data lost after crash at op '+k);
+    assert(!fs.existsSync(path.join(w.importRoot,'pending.json')),'journal left after crash at op '+k);
+  }
+});
+test('a crash at any file operation during a good copy ends with the copy and a full backup',async()=>{
+  const w0=await crashWorld();const total=countOps(h=>applyPending(w0.profile,w0.importRoot,h));
+  assert(total>=6,'ops counted: '+total);
+  for(let k=1;k<=total;k++){
+    const w=await crashWorld();let n=0;
+    assert.throws(()=>applyPending(w.profile,w.importRoot,{op:()=>{if(++n===k)throw new Error('crash');}}));
+    const r=applyPending(w.profile,w.importRoot);
+    if(r.state==='verifying'){commit(w.importRoot,{});assert(isBrowserData(w),'op '+k);assert.equal(w.read(`app/browser-import/backup/${DATA_DIRS[0]}/data.ldb`),'mine '+DATA_DIRS[0],'backup lost at op '+k);}
+    else assert(isMine(w),'op '+k);  // crashed after the check point: rolled back safely
+  }
+});
+test('staging is refused while data set aside is waiting to be put back',async()=>{
+  const w=world();fs.mkdirSync(path.join(w.importRoot,'backup.new',DATA_DIRS[0]),{recursive:true});
+  await assert.rejects(stage(w.candidate,w.importRoot),{code:'pending'});
+});

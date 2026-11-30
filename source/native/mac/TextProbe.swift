@@ -403,7 +403,7 @@ func readOcr(_ p: CGPoint, own: Set<pid_t>) -> [String: Any]? {
 
 // MARK: - Worker: always runs the newest request, drops the ones it replaced
 
-struct Job { let point: CGPoint; let sequence: Int64; let gesture: Int64; let ocrOnly: Bool }
+struct Job { let point: CGPoint; let sequence: Int64; let gesture: Int64; let ocrOnly: Bool; var queued = DispatchTime.now() }
 final class Worker {
     private let lock = NSLock(), signal = DispatchSemaphore(value: 0)
     private var pending: Job?
@@ -425,8 +425,12 @@ final class Worker {
                 self.lock.lock(); let job = self.pending; self.pending = nil; self.lock.unlock()
                 guard let job else { continue }
                 self.busy = true; send(["kind": "heartbeat", "busy": true])
+                let started = DispatchTime.now()
                 let data = lookup(job)
-                if self.isLatest(job.sequence) { send(["kind": "result", "sequence": job.sequence, "gesture": job.gesture, "data": data ?? NSNull()]) }
+                // Timing (ms): waiting in the queue, then reading the text (direct or OCR).
+                let wait = Double(started.uptimeNanoseconds - job.queued.uptimeNanoseconds) / 1e6
+                let read = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e6
+                if self.isLatest(job.sequence) { send(["kind": "result", "sequence": job.sequence, "gesture": job.gesture, "data": data ?? NSNull(), "waitMs": Int(wait), "readMs": Int(read)]) }
                 self.busy = false; send(["kind": "heartbeat", "busy": false])
             }
         }.start()

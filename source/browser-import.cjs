@@ -94,7 +94,9 @@ async function stage(candidate,importRoot,{freeBytes,from='main'}={}){
   const needed=folderBytes(path.join(candidate.path,DATA_DIRS[0]))*1.2;
   if(freeBytes!==undefined&&freeBytes<needed)throw Object.assign(new Error('no-space'),{code:'no-space'});
   if(exists(path.join(importRoot,'pending.json')))throw Object.assign(new Error('pending'),{code:'pending'});
-  const staging=path.join(importRoot,'staging');rm(staging);rm(path.join(importRoot,'backup.new'));
+  // Data set aside by an earlier copy that was not put back yet must never be deleted here.
+  if(exists(path.join(importRoot,'backup.new')))throw Object.assign(new Error('pending'),{code:'pending'});
+  const staging=path.join(importRoot,'staging');rm(staging);
   const before=Object.fromEntries(DATA_DIRS.map(d=>[d,listFiles(path.join(candidate.path,d))]));
   try{
     for(const d of DATA_DIRS)if(isDir(path.join(candidate.path,d)))await copyTree(path.join(candidate.path,d),path.join(staging,d));
@@ -118,6 +120,8 @@ async function stage(candidate,importRoot,{freeBytes,from='main'}={}){
 function applyPending(profileDir,importRoot,hooks={}){
   const journalFile=path.join(importRoot,'pending.json');
   const staging=path.join(importRoot,'staging'),backupNew=path.join(importRoot,'backup.new'),backup=path.join(importRoot,'backup');
+  // Every move and delete reports to hooks.op, so tests can stop the process at each single operation.
+  const mv=(a,b)=>{move(a,b);hooks.op?.('move');},del=p=>{if(exists(p)){rm(p);hooks.op?.('rm');}};
   let journal=readJson(journalFile);
   if(!journal&&exists(journalFile))journal={step:'restore',reason:'unreadable journal'};
   if(!journal&&exists(backupNew))journal={step:'restore',reason:'data set aside without a journal'};
@@ -125,31 +129,38 @@ function applyPending(profileDir,importRoot,hooks={}){
   // Reaching an earlier start's check again means that start failed or hung before it could finish: put data back.
   if(journal.step===3)journal={...journal,step:'restore',reason:'previous start did not finish the check'};
   const save=step=>{journal.step=step;writeJson(journalFile,journal);hooks.after?.(step);};
+  const had=Array.isArray(journal.had)?journal.had:null;  // folders YomiDesktop had before the copy (null: unknown)
   if(journal.step==='restore'){
-    // Decided per folder from what is on disk, so an interrupted restore resumes:
+    // Decided per folder from what is on disk, so a restore interrupted at any operation resumes:
     // - in backup.new: the original was set aside and the profile holds a copied folder (or nothing);
     // - still in staging: never moved in, the profile still holds the original;
-    // - otherwise the swap finished: backup holds the original (or the original did not exist).
+    // - backup.new still exists (swap not done): backup is an older copy's backup and must not be used;
+    // - otherwise backup holds the original. A folder found nowhere was either restored already (had) or never
+    //   existed (not had: the copied one goes). With `had` unknown nothing is deleted without a replacement.
+    const swapped=!exists(backupNew);
     for(const d of DATA_DIRS){
-      if(exists(path.join(backupNew,d))){rm(path.join(profileDir,d));move(path.join(backupNew,d),path.join(profileDir,d));}
+      if(exists(path.join(backupNew,d))){del(path.join(profileDir,d));mv(path.join(backupNew,d),path.join(profileDir,d));}
       else if(exists(path.join(staging,d)))continue;
-      else{rm(path.join(profileDir,d));if(exists(path.join(backup,d)))move(path.join(backup,d),path.join(profileDir,d));}
+      else if(swapped&&exists(path.join(backup,d))){del(path.join(profileDir,d));mv(path.join(backup,d),path.join(profileDir,d));}
+      else if(had&&!had.includes(d))del(path.join(profileDir,d));
     }
     rm(staging);rm(backupNew);fs.rmSync(journalFile,{force:true});
     return {state:'restored',browser:journal.browser,profile:journal.profile,reason:journal.reason};
   }
   if(journal.step===0){
-    // YomiDesktop's current data goes to backup.new. Already moved folders are skipped (resume after a crash).
-    for(const d of DATA_DIRS)if(exists(path.join(profileDir,d))&&!exists(path.join(backupNew,d)))move(path.join(profileDir,d),path.join(backupNew,d));
+    // Record what YomiDesktop has before touching anything; backup.new always exists from here until the swap.
+    if(!had){journal.had=DATA_DIRS.filter(d=>exists(path.join(profileDir,d)));writeJson(journalFile,journal);}
+    fs.mkdirSync(backupNew,{recursive:true});
+    for(const d of DATA_DIRS)if(exists(path.join(profileDir,d))&&!exists(path.join(backupNew,d)))mv(path.join(profileDir,d),path.join(backupNew,d));
     save(1);
   }
   if(journal.step===1){
-    for(const d of DATA_DIRS)if(exists(path.join(staging,d))){rm(path.join(profileDir,d));move(path.join(staging,d),path.join(profileDir,d));}
+    for(const d of DATA_DIRS)if(exists(path.join(staging,d))){del(path.join(profileDir,d));mv(path.join(staging,d),path.join(profileDir,d));}
     save(2);
   }
   if(journal.step===2){
-    // backup must hold exactly the state before this copy (an older backup would be restored by mistake).
-    rm(backup);if(exists(backupNew))move(backupNew,backup);
+    // Swap only while backup.new exists: after a crash past the swap, backup already is this copy's backup.
+    if(exists(backupNew)){del(backup);mv(backupNew,backup);}
     rm(staging);save(3);
   }
   return {state:'verifying',browser:journal.browser,profile:journal.profile,hasSettings:journal.hasSettings,from:journal.from};
