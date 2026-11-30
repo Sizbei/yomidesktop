@@ -18,6 +18,11 @@ p{color:#aab3c3;line-height:1.55;margin:8px 0 0}
 #status{font-size:12px;color:#98dbba;margin-top:10px}
 #status:empty{display:none}
 #status.error{color:#ffb5a9}
+.steps-list{margin:8px 0 10px;padding-left:20px;font-size:12px;color:#c4ccda}
+.steps-list li{margin:4px 0}
+.repair{margin-top:10px;padding:10px 12px;border:1px solid #ffb5a955;border-radius:9px;background:#ffb5a90d;font-size:12px;color:#ffd7cf}
+.repair p{margin:0 0 8px}
+.repair button[hidden]{display:none}
 .mac-perms{margin-top:18px;padding:12px 14px;border:1px solid #ffffff1a;border-radius:10px;background:#ffffff08;font-size:12px}
 .mac-perms .perm-title{margin:0 0 4px;font-weight:600;color:#edf0f6;font-size:13px}
 .perm-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid #ffffff0d}

@@ -4,7 +4,7 @@ const {app,BrowserWindow,session,ipcMain,screen,Tray,Menu,nativeImage,dialog,she
 const fs=require('node:fs');const fsp=fs.promises;const path=require('node:path');const crypto=require('node:crypto');const {spawn}=require('node:child_process');const readline=require('node:readline');
 const {placePopup,validateSource,contained,localAnkiUrl,safeInside}=require('./core.cjs');
 const anki=require('./anki.cjs');
-const {suggestedDictionaries,installedIds,ankiLinks}=require('./setup.cjs');
+const {suggestedDictionaries,installedIds,emptyDictionaries,repairableDictionaries,ankiLinks}=require('./setup.cjs');
 const {PopupSession}=require('./popup-session.cjs');
 const I18N=require('./ui/i18n.js');
 const selfInstall=require('./install.cjs');
@@ -39,7 +39,7 @@ Object.assign(status,phase('phase.start'),{anki:ankiText()});
 const popupSession=new PopupSession({visible:()=>popupVisible(),bounds:()=>popup.getBounds(),close:()=>hidePopup()});
 const logFile=path.join(data,'diagnostics.log');
 function log(event,details=''){fs.appendFileSync(logFile,`${new Date().toISOString()} ${event} ${String(details).slice(0,1200)}\n`);}
-function setStatus(update){Object.assign(status,update);if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('desktop:status',status);if(tray)refreshTray();}
+function setStatus(update){if(update.dictionaries)update={...update,repairable:repairableDictionaries(update.dictionaries).map(d=>d.title)};Object.assign(status,update);if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('desktop:status',status);if(tray)refreshTray();}
 function errorMessage(e){return e?.message||String(e);}
 function trustedWindow(e){return [mainWindow,popup,engine,...BrowserWindow.getAllWindows()].some(w=>w&&!w.isDestroyed()&&w.webContents===e.sender&&(/^(file:|chrome-extension:)/.test(e.sender.getURL())));}
 function safeWeb(w){
@@ -219,6 +219,19 @@ function startNative(){
   });
   native.on('exit',()=>{hidePopup();setStatus({native:false});if(!shuttingDown){log('native-restart');setTimeout(startNative,1000);}});
 }
+// Setup wizard and repair: download and import suggested dictionaries, one at a time.
+async function installDictionaries(ids){
+  const wanted=suggestedDictionaries.filter(d=>(ids||[]).includes(d.id));const results=[];
+  for(const [index,d] of wanted.entries()){
+    setStatus({setupProgress:{index,total:wanted.length,title:d.title}});
+    try{
+      // An interrupted earlier import leaves an empty dictionary behind: remove it, then import again.
+      for(const broken of emptyDictionaries(await bridge('dictionaries')).filter(x=>d.match.test(String(x.title||'')))){await bridge('deleteDictionary',broken.title);log('setup-dictionary-repair',broken.title);}
+      if(!installedIds(await bridge('dictionaries')).includes(d.id))await bridge('importUrl',d.url);results.push({id:d.id,ok:true});log('setup-dictionary',d.title);}
+    catch(e){results.push({id:d.id,ok:false,message:errorMessage(e)});log('setup-dictionary-error',d.title+' '+errorMessage(e));}
+  }
+  setStatus({setupProgress:null,dictionaries:await bridge('dictionaries'),dictionariesLoaded:true});return results;
+}
 async function handleCommand(event,name,payload={}){
   if(!trustedWindow(event))throw new Error(t('err.unauthorized'));
   switch(name){
@@ -234,6 +247,8 @@ async function handleCommand(event,name,payload={}){
     case 'toggle':toggleEnabled(payload.enabled);return status;
     case 'ocr-toggle':preferences.ocrEnabled=Boolean(payload.enabled);savePrefs();sendOwnPids();setStatus({ocr:ocrText()});return true;
     case 'settings':openEnginePage(`chrome-extension://${extensionId}/settings.html`);return true;
+    // Settings and dictionaries exported from Yomitan in a browser are imported with Yomitan's own Backup section.
+    case 'open-backup':openEnginePage(`chrome-extension://${extensionId}/settings.html#backup`);return true;
     case 'lookup':return lookup({...payload,source:'YomiDesktop',title:t('manual')});
     case 'anki-test':{
       const server=localAnkiUrl(payload.server||preferences.ankiServer);const key=String(payload.key||preferences.ankiKey||'');
@@ -272,13 +287,12 @@ async function handleCommand(event,name,payload={}){
     }
     case 'install-dictionaries':{
       if(!engineReady)throw new Error(t('err.starting'));
-      const wanted=suggestedDictionaries.filter(d=>(payload.ids||[]).includes(d.id));const results=[];
-      for(const [index,d] of wanted.entries()){
-        setStatus({setupProgress:{index,total:wanted.length,title:d.title}});
-        try{if(!installedIds(await bridge('dictionaries')).includes(d.id))await bridge('importUrl',d.url);results.push({id:d.id,ok:true});log('setup-dictionary',d.title);}
-        catch(e){results.push({id:d.id,ok:false,message:errorMessage(e)});log('setup-dictionary-error',d.title+' '+errorMessage(e));}
-      }
-      setStatus({setupProgress:null,dictionaries:await bridge('dictionaries'),dictionariesLoaded:true});return results;
+      return installDictionaries(payload.ids);
+    }
+    // A suggested dictionary whose import was interrupted (listed, but empty): remove it and import it again.
+    case 'repair-dictionaries':{
+      if(!engineReady)throw new Error(t('err.starting'));
+      return installDictionaries(repairableDictionaries(await bridge('dictionaries')).map(d=>d.id));
     }
     case 'install-app':{
       const result=await selfInstall.install({root,shell,desktopPath:app.getPath('desktop'),version:app.getVersion(),desktop:Boolean(payload.desktop),language:preferences.language,onProgress:pct=>setStatus({installProgress:pct})});
@@ -323,6 +337,8 @@ else{
   // Debug only (YOMIDESKTOP_DEBUG=1): write "scan X Y" or "hide" to <data>/debug-command to drive the app without focus changes.
   if(process.env.YOMIDESKTOP_DEBUG)fs.watch(data,(_t,name)=>{if(name!=='debug-command')return;let cmd='';try{cmd=fs.readFileSync(path.join(data,name),'utf8').trim();fs.unlinkSync(path.join(data,name));}catch{return;}
     const [verb,x,y]=cmd.split(/\s+/);debugLog('debug-command',cmd);
+    if(verb==='dicts')Promise.all([bridge('dictionaries'),bridge('options')]).then(([info,o])=>{const p=o.profiles[o.profileCurrent].options;debugLog('debug-dicts',JSON.stringify({installed:info.map(d=>({title:d.title,counts:d.counts?.terms?.total})),profile:p.dictionaries.map(d=>({name:d.name,enabled:d.enabled}))}));}).catch(e=>debugLog('debug-dicts',errorMessage(e)));
+    if(verb==='probe')native?.stdin?.write(JSON.stringify({debugProbe:{pid:Number(x),text:y}})+'\n');
     if(verb==='hide')hidePopup();else if(verb==='scan')native?.stdin?.write(JSON.stringify({debugScan:{x:Number(x),y:Number(y)}})+'\n');});
   ipcMain.handle('desktop:command',handleCommand);
   ipcMain.on('desktop:close-popup',e=>{if(popup?.webContents===e.sender)hidePopup();});

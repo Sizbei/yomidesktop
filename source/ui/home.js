@@ -18,6 +18,11 @@ function update(s){
   $('toggle').checked=Boolean(s.enabled);$('toggle-label').textContent=t(s.enabled?'on':'paused');document.body.classList.toggle('paused',!s.enabled);
   $('dictionary-count').textContent=s.dictionaries.length||'—';
   $('dict-description').textContent=s.dictionaries.length?t('dict.count',{n:s.dictionaries.length}):t(s.dictionariesLoaded?'dict.none':'dict.loading');
+  // A dictionary whose import was interrupted is listed but empty: offer to install it again.
+  const broken=s.repairable||[];
+  $('dict-repair').hidden=!broken.length&&!s.setupProgress;
+  $('dict-repair-text').textContent=s.setupProgress?t('dict.repairing',{name:s.setupProgress.title}):t('dict.broken',{names:broken.join(', ')});
+  $('dict-repair-button').hidden=Boolean(s.setupProgress);$('dict-repair-button').textContent=t('dict.repair');
   $('dictionaries').replaceChildren(...s.dictionaries.map(d=>{const li=document.createElement('li');li.textContent=d.title;return li;}));
   // macOS: the panel shows while a permission is missing.
   const perms=s.permissions;MacPermissions.render($('mac-perms'),perms&&(!perms.accessibility||!perms.screen)?perms:undefined,t,host);
@@ -30,6 +35,8 @@ host.command('status').then(s=>{update(s);$('anki-server').value=s.preferences.a
 $('language').onchange=()=>host.command('set-language',{language:$('language').value});
 // macOS names the keys Control and Option.
 if(/Macintosh/.test(navigator.userAgent))for(const [key,label] of [['ctrl','Control'],['alt','Option']]){const b=document.querySelector(`#key-menu button[data-key="${key}"]`);if(b)b.textContent=label;}
+$('import-open').onclick=()=>host.command('open-backup').catch(()=>{});
+$('dict-repair-button').onclick=()=>{$('dict-repair-button').hidden=true;host.command('repair-dictionaries').catch(()=>{});};
 $('toggle').onchange=()=>host.command('toggle',{enabled:$('toggle').checked});
 const closeKeyMenu=()=>{$('key-menu').hidden=true;$('key-capture').hidden=true;removeEventListener('keydown',captureKey,true);removeEventListener('mousedown',captureMouse,true);};
 $('key-label').onclick=()=>{if($('key-menu').hidden)$('key-menu').hidden=false;else closeKeyMenu();};

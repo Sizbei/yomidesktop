@@ -30,7 +30,7 @@ await Application.main(true,async(application)=>{
       const full=await application.api.optionsGetFull();
       const details={prefixWildcardsSupported:full.global.database.prefixWildcardsSupported,yomitanVersion:chrome.runtime.getManifest().version};
       const {result,errors}=await new DictionaryWorker().importDictionary(archive,details,onProgress);
-      if(!result)throw new Error((errors||[]).map(e=>e?.message||String(e)).join('; ')||'Import failed');
+      if(!result||result.importSuccess===false)throw new Error((errors||[]).map(e=>e?.message||String(e)).join('; ')||'Import failed');
       const latest=await application.api.optionsGetFull();
       for(const profile of latest.profiles){
         const o=profile.options;
@@ -40,6 +40,15 @@ await Application.main(true,async(application)=>{
       await application.api.setAllSettings(await optionsUtil.update(latest),'desktop');
       await application.api.triggerDatabaseUpdated('dictionary','import');
       return {title:result.title};
+    },
+    // Removes a dictionary and its entries in every profile (used to redo an interrupted import).
+    deleteDictionary:async(title)=>{
+      await new DictionaryWorker().deleteDictionary(title,()=>{});
+      const latest=await application.api.optionsGetFull();
+      for(const profile of latest.profiles){const o=profile.options;o.dictionaries=o.dictionaries.filter(d=>d.name!==title);if(o.general.mainDictionary===title)o.general.mainDictionary='';}
+      await application.api.setAllSettings(await optionsUtil.update(latest),'desktop');
+      await application.api.triggerDatabaseUpdated('dictionary','delete');
+      return true;
     },
     terms:(text)=>application.api.termsFind(text,{}, {current:true}),
     kanji:(text)=>application.api.kanjiFind(text,{current:true}),

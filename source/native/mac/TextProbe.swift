@@ -77,6 +77,14 @@ func scanKey(_ vk: Int) -> ScanKey {
 
 let systemWide = AXUIElementCreateSystemWide()
 var manualAccessibility: Set<pid_t> = []  // worker queue only
+var enhancedApps: Set<pid_t> = []  // worker queue only; switched back off by restoreApps()
+/// Chromium keeps AXEnhancedUserInterface on until it restarts, and some window managers misbehave with it.
+func restoreApps() {
+    for pid in enhancedApps { AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXEnhancedUserInterface" as CFString, kCFBooleanFalse) }
+    enhancedApps.removeAll()
+}
+let chromiumBrowsers: Set<String> = ["com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.canary", "com.brave.Browser",
+                                     "com.microsoft.edgemac", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "org.chromium.Chromium"]
 
 func attr(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
     var v: CFTypeRef?
@@ -122,9 +130,19 @@ func readDirect(_ p: CGPoint, extent: Int, own: Set<pid_t>) -> Direct {
     if !manualAccessibility.contains(pid) {
         manualAccessibility.insert(pid)
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.15)
-        if AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
-            usleep(250_000)  // the tree is built asynchronously
+        AXUIElementSetMessagingTimeout(app, 1.0)  // the app builds its tree while answering
+        let manual = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        var asked = manual == .success
+        // Chromium browsers ignore AXManualAccessibility and build their tree for AXEnhancedUserInterface instead.
+        // Only for them: on other apps that attribute can disturb window positioning.
+        if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier, chromiumBrowsers.contains(id) {
+            let enhanced = AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            asked = enhanced == .success || asked
+            if enhanced == .success { enhancedApps.insert(pid) }
+            debug("ax: \(id) manual \(manual.rawValue) enhanced \(enhanced.rawValue)")
+        }
+        if asked {
+            usleep(300_000)  // the tree is built asynchronously
             if let again = elementAt(p) { el = again }
         }
     }
@@ -132,11 +150,23 @@ func readDirect(_ p: CGPoint, extent: Int, own: Set<pid_t>) -> Direct {
     let pos = AXValueCreate(.cgPoint, &point)!
     // Web content (WebKit, Chromium): text markers span text nodes, so ruby and inline markup keep the sentence.
     if let hit = markerText(el, pos: pos, point: p, extent: extent, pid: pid) { return .text(hit) }
-    debug("ax: pid \(pid) \(appName(pid)) role \(role(el)) no text marker")
+    // Chromium answers text-marker questions on the page (AXWebArea), not on the text element under the pointer.
+    var up: AXUIElement? = attr(el, kAXParentAttribute).map { $0 as! AXUIElement }
+    for _ in 0..<20 {
+        guard let e = up else { break }
+        if (attr(e, kAXRoleAttribute) as? String) == "AXWebArea" {
+            if let hit = markerText(e, pos: pos, point: p, extent: extent, pid: pid) { return .text(hit) }
+            break
+        }
+        up = attr(e, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    var names: CFArray?
+    AXUIElementCopyParameterizedAttributeNames(el, &names)
+    debug("ax: pid \(pid) \(appName(pid)) role \(role(el)) no text marker; params \(((names as? [String]) ?? []).joined(separator: ","))")
     var current: AXUIElement? = el
     for _ in 0..<5 {
         guard let e = current else { break }
-        if let hit = textAt(e, pos: pos, point: p, extent: extent, pid: pid) { return .text(hit) }
+        if let hit = textAt(e, pos: pos, point: p, extent: extent, pid: pid) ?? boxText(e, point: p, pid: pid) { return .text(hit) }
         current = attr(e, kAXParentAttribute).map { $0 as! AXUIElement }
     }
     debug("ax: no range-based text up the parents")
@@ -168,6 +198,59 @@ func markerText(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid
                               "provider": "AXTextMarker"]
     if let r = rect { hit["rect"] = rectDict(r) }
     return hit
+}
+
+/// For text elements that report character boxes but not the character at a point (Chromium's static text):
+/// walk the element's characters and take the one whose box holds the pointer.
+func boxText(_ e: AXUIElement, point: CGPoint, pid: pid_t) -> [String: Any]? {
+    guard (attr(e, kAXRoleAttribute) as? String) == "AXStaticText", let value = attr(e, kAXValueAttribute) as? String else { return nil }
+    let utf16 = Array(value.utf16)
+    guard !utf16.isEmpty, utf16.count <= 2000,
+          let frame = axRect(attr(e, "AXFrame")), frame.insetBy(dx: -2, dy: -2).contains(point) else { return nil }
+    func box(_ i: Int) -> CGRect? {
+        let len = UTF16.isLeadSurrogate(utf16[i]) && i + 1 < utf16.count ? 2 : 1
+        return axRect(paramAttr(e, "AXBoundsForRange", rangeValue(i, len))).flatMap { $0.width > 0 ? $0 : nil }
+    }
+    // Characters run line by line from top to bottom: find the first one whose box reaches the pointer's height
+    // (about log2(n) calls), then walk only that line.
+    var lo = 0, hi = utf16.count
+    while lo < hi { let mid = (lo + hi) / 2; if let r = box(mid), r.maxY < point.y { lo = mid + 1 } else { hi = mid } }
+    var i = lo, calls = 0
+    while i < utf16.count && calls < 400 {
+        if UTF16.isTrailSurrogate(utf16[i]) { i += 1; continue }
+        calls += 1
+        guard let r = box(i) else { i += 1; continue }
+        if r.minY > point.y { break }  // past the pointer's line
+        if r.contains(point) {
+            return ["kind": "text", "text": value, "offset": i, "query": String(decoding: utf16[i...], as: UTF16.self),
+                    "x": point.x, "y": point.y, "rect": rectDict(r), "source": appName(pid), "title": windowTitle(e),
+                    "pid": pid, "hwnd": 0, "provider": "AXBoundsForRange"]
+        }
+        i += 1
+    }
+    return nil
+}
+
+/// Debug only: read-only look at an app's accessibility tree (no pointer, no focus change). Finds the first static
+/// text containing `needle` and reports which text APIs answer for it.
+func debugProbe(pid: pid_t, needle: String) {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 1.0)
+    var queue: [AXUIElement] = [app], seen = 0
+    while !queue.isEmpty && seen < 20000 {
+        let e = queue.removeFirst(); seen += 1
+        if (attr(e, kAXRoleAttribute) as? String) == "AXStaticText", let v = attr(e, kAXValueAttribute) as? String, let r = v.range(of: needle) {
+            let i = v.utf16.distance(from: v.utf16.startIndex, to: r.lowerBound.samePosition(in: v.utf16)!)
+            var names: CFArray?; AXUIElementCopyParameterizedAttributeNames(e, &names)
+            let box = axRect(paramAttr(e, "AXBoundsForRange", rangeValue(i, 1)))
+            var back = "none"
+            if let b = box, let h = boxText(e, point: CGPoint(x: b.midX, y: b.midY), pid: pid) { back = "boxText offset \(h["offset"]!) of \(i)" }
+            debug("probe: found after \(seen) nodes; box \(box.map { "\($0)" } ?? "nil"); \(back); params \(((names as? [String]) ?? []).joined(separator: ","))")
+            return
+        }
+        if let kids = attr(e, kAXChildrenAttribute) as? [AXUIElement] { queue.append(contentsOf: kids) }
+    }
+    debug("probe: '\(needle.count) chars' not found in \(seen) nodes")
 }
 
 func textAt(_ e: AXUIElement, pos: AXValue, point: CGPoint, extent: Int, pid: pid_t) -> [String: Any]? {
@@ -397,12 +480,15 @@ func readCommands() {
             if let o = d["debugScan"] as? [String: Any], let x = o["x"] as? Double, let y = o["y"] as? Double {
                 DispatchQueue.main.async { probe.debugScan(CGPoint(x: x, y: y)) }
             }
+            if let o = d["debugProbe"] as? [String: Any], let pid = o["pid"] as? Int, let needle = o["text"] as? String {
+                DispatchQueue.global().async { debugProbe(pid: pid_t(pid), needle: needle) }
+            }
             if let what = d["requestPermission"] as? String { DispatchQueue.main.async { probe.request(what) } }
             if d["checkPermissions"] as? Bool == true { DispatchQueue.main.async { probe.checkPermissions(probeScreen: true) } }
             if d["scanKey"] != nil || d["enabled"] != nil { DispatchQueue.main.async { probe.keyChanged() } }
             if let w = d["ownerWindow"] { send(["kind": "owner-attached", "window": w, "ok": false]) }
         }
-        exit(0)  // main.cjs closed the pipe
+        restoreApps(); exit(0)  // main.cjs closed the pipe
     }.start()
 }
 
@@ -555,6 +641,11 @@ final class Probe {
 
 if cli() { exit(0) }
 signal(SIGPIPE, SIG_IGN)
+// main.cjs stops the reader with SIGTERM: put Chromium browsers back first.
+signal(SIGTERM, SIG_IGN)
+let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+termSource.setEventHandler { restoreApps(); exit(0) }
+termSource.resume()
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
 AXUIElementSetMessagingTimeout(systemWide, 0.15)

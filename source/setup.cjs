@@ -12,8 +12,19 @@ const suggestedDictionaries=[
   {id:'jiten-youtube',title:'Jiten (YouTube)',kind:'frequency',size:'5 MB',url:'https://api.jiten.moe/api/frequency-list/download?mediaType=YouTube',match:/^(Jiten \(YouTube\)|Youtube)$/i},
   {id:'jiten-drama',title:'Jiten (Drama)',kind:'frequency',size:'5 MB',url:'https://api.jiten.moe/api/frequency-list/download?mediaType=Drama',match:/^Jiten \(Drama\)$/i},
 ];
+// A dictionary whose import was interrupted (listed, no entries) or failed partway (importSuccess false)
+// must be imported again.
+function emptyDictionaries(dictionaries){
+  return (dictionaries||[]).filter(d=>d.importSuccess===false||(d.counts&&Object.values(d.counts).every(c=>!c?.total)));
+}
+// The broken dictionaries that setup knows how to download again.
+function repairableDictionaries(dictionaries){
+  const broken=emptyDictionaries(dictionaries);
+  return suggestedDictionaries.filter(d=>broken.some(x=>d.match.test(String(x.title||''))));
+}
 function installedIds(dictionaries){
-  const titles=(dictionaries||[]).map(d=>String(d.title||''));
+  const empty=new Set(emptyDictionaries(dictionaries));
+  const titles=(dictionaries||[]).filter(d=>!empty.has(d)).map(d=>String(d.title||''));
   return suggestedDictionaries.filter(d=>titles.some(t=>d.match.test(t))).map(d=>d.id);
 }
 // Only these pages can be opened from the wizard and the panel.
@@ -23,4 +34,4 @@ const ankiLinks={
   // Small link at the bottom of the panel: the author's grammar app.
   perapera:'https://play.google.com/store/apps/details?id=com.grcsoft.perapera',
 };
-module.exports={suggestedDictionaries,installedIds,ankiLinks};
+module.exports={suggestedDictionaries,installedIds,emptyDictionaries,repairableDictionaries,ankiLinks};
