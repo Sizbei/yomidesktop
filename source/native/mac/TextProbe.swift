@@ -466,7 +466,9 @@ func readOcr(_ p: CGPoint, own: Set<pid_t>, gesture: Int64 = -1) -> [String: Any
     if let cache = ocrCache, cache.gesture == gesture, gesture >= 0,
        DispatchTime.now().uptimeNanoseconds - cache.time.uptimeNanoseconds < 2_000_000_000,
        let hit = pick(cache.lines, at: p, reach: 4) {
-        found = hit; debug("ocr: reused lines of this press")
+        // The kept lines may be the strip's: a line it cuts where the lookup needs it is read again.
+        if cutAtEdge(hit, region: cache.region, at: p) { debug("ocr: reused line cut at the edge, reading again") }
+        else { found = hit; debug("ocr: reused lines of this press") }
     }
     if found == nil {
         // One capture of the full area; the strip inside it is read first (about a third of the pixels), the full
@@ -507,7 +509,10 @@ enum Media {
         "org.videolan.vlc", "com.apple.QuickTimePlayerX", "io.mpv", "com.firecore.infuse", "com.movist.MovistPro"]
     enum Method: String { case space, mediaKey = "media-key" }
     static let queue = DispatchQueue(label: "media")
-    static var paused: (pid: pid_t, bundle: String, method: Method)?  // queue only
+    /// `confirmed` is false for a media key after which the app still played (the browser's other tab, an AudioContext,
+    /// slow output): resume then presses the key again without waiting for silence, to put back what it toggled.
+    typealias Paused = (pid: pid_t, bundle: String, method: Method, confirmed: Bool)
+    static var paused: Paused?  // queue only
 
     private static func address(_ s: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         .init(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -560,10 +565,11 @@ enum Media {
         let own = Set(state.own.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
         return set.filter { b in !playsApp(bundle, [b]) && !own.contains { b == $0 || b.hasPrefix($0 + ".") } }
     }
-    /// After a media key: did it reach another app (one started or stopped)? Then press it again to put that back.
+    /// After a media key: did it reach another app (one that was playing stopped)? Then press it again to put that back.
+    /// An app that starts is not counted: it may have started on its own (a notification sound, another page).
     static func mediaKeyMissed(_ bundle: String, before: Set<String>, action: String) -> Bool {
         let was = others(bundle, before)
-        guard wait(0.6, until: { others(bundle, playing()) != was }) else { return false }
+        guard !was.isEmpty, wait(0.6, until: { !was.isSubset(of: others(bundle, playing())) }) else { return false }
         postPlayPause(); report(action, "\(bundle) media key reached another app, undone"); return true
     }
 
@@ -579,28 +585,31 @@ enum Media {
             if method == .mediaKey, !others(bundle, before).isEmpty { report("pause", "\(bundle) not the only app playing: left alone"); return }
             press(method, pid)
             if method == .mediaKey, mediaKeyMissed(bundle, before: before, action: "pause") { return }
-            if wait(1.5, until: { !playsApp(bundle, playing()) }) { paused = (pid, bundle, method); report("pause", "\(bundle) paused by \(method.rawValue)"); announce() }
-            else { report("pause", "\(bundle) still playing after \(method.rawValue): not resumed later") }
+            if wait(1.5, until: { !playsApp(bundle, playing()) }) { paused = (pid, bundle, method, true); report("pause", "\(bundle) paused by \(method.rawValue)"); announce() }
+            else if method == .mediaKey {
+                paused = (pid, bundle, method, false); report("pause", "\(bundle) still playing after media-key: pressed again on resume"); announce()
+            } else { report("pause", "\(bundle) still playing after \(method.rawValue): not resumed later") }
         }
     }
     /// `known` is what main.cjs kept from an earlier helper (this one restarted while the video was paused).
-    static func resume(known: (pid: pid_t, bundle: String, method: Method)?) {
+    static func resume(known: Paused?) {
         queue.async {
             guard let p = paused ?? known else { return }
             paused = nil; announce()
             // The user may have pressed play already, or closed the app (or its pid now belongs to another app).
             let before = playing()
-            guard NSRunningApplication(processIdentifier: p.pid)?.bundleIdentifier == p.bundle, !playsApp(p.bundle, before) else {
+            // An unconfirmed media-key pause may have left the app playing: the key is pressed again regardless.
+            guard NSRunningApplication(processIdentifier: p.pid)?.bundleIdentifier == p.bundle, !p.confirmed || !playsApp(p.bundle, before) else {
                 report("resume", "\(p.bundle) already playing or gone"); return }
             if p.method == .mediaKey, !others(p.bundle, before).isEmpty { report("resume", "\(p.bundle) another app is playing now: left paused"); return }
             press(p.method, p.pid)
             if p.method == .mediaKey, mediaKeyMissed(p.bundle, before: before, action: "resume") { return }
-            report("resume", "\(p.bundle) by \(p.method.rawValue)")
+            report("resume", "\(p.bundle) by \(p.method.rawValue)\(p.confirmed ? "" : " (unconfirmed pause)")")
         }
     }
     /// Tells main.cjs what is paused (or nil), so a restarted helper can still resume it.
     static func announce() {
-        send(["kind": "media-paused", "paused": paused.map { ["pid": Int($0.pid), "bundle": $0.bundle, "method": $0.method.rawValue] as [String: Any] } ?? NSNull()])
+        send(["kind": "media-paused", "paused": paused.map { ["pid": Int($0.pid), "bundle": $0.bundle, "method": $0.method.rawValue, "confirmed": $0.confirmed] as [String: Any] } ?? NSNull()])
     }
     static func report(_ action: String, _ detail: String) { debug("media: \(action): \(detail)") }
 }
@@ -698,8 +707,9 @@ func readCommands() {
                 if m["action"] as? String == "pause", let pid = m["pid"] as? Int, pid > 0 { Media.pause(pid: pid_t(pid)) }
                 else if m["action"] as? String == "resume" {
                     let k = m["known"] as? [String: Any]
+                    let confirmed = (k?["confirmed"] as? Bool) ?? true  // an older main.cjs sends none: confirmed
                     let known = (k?["pid"] as? Int).flatMap { pid in (k?["bundle"] as? String).flatMap { b in
-                        (k?["method"] as? String).flatMap(Media.Method.init(rawValue:)).map { (pid_t(pid), b, $0) } } }
+                        (k?["method"] as? String).flatMap(Media.Method.init(rawValue:)).map { (pid_t(pid), b, $0, confirmed) } } }
                     Media.resume(known: known)
                 }
             }
@@ -708,7 +718,8 @@ func readCommands() {
             if d["scanKey"] != nil || d["enabled"] != nil { DispatchQueue.main.async { probe.keyChanged() } }
             if let w = d["ownerWindow"] { send(["kind": "owner-attached", "window": w, "ok": false]) }
         }
-        Media.queue.sync {}; restoreApps(); exit(0)  // main.cjs closed the pipe (a resume it sent last finishes first)
+        // main.cjs closed the pipe: a resume it sent last finishes first, and its events are written before exit.
+        Media.queue.sync {}; restoreApps(); outQueue.sync {}; exit(0)
     }.start()
 }
 
@@ -760,6 +771,8 @@ func pointer() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
 final class Probe {
     var gesture: Int64 = 0, sequence: Int64 = 0
     var held = false, keyIsDown = false
+    var capsLock: Bool?  // the lock bit last seen: one toggle is one press, never two
+    var keyFor = state.scanKey  // the scan key keyIsDown belongs to
     var lastScan = CGPoint(x: -1e9, y: 0)
     var pendingMove: CGPoint?, moveScheduled = false, lastMoveSent = Date.distantPast
     var perms: (ax: Bool, screen: Bool, input: Bool)?
@@ -811,7 +824,9 @@ final class Probe {
         case .leftMouseDown:
             let p = pointer(); send(["kind": "pointer-down", "x": p.x, "y": p.y])
         case .flagsChanged:
-            break
+            let lock = e.modifierFlags.contains(.capsLock)
+            if e.keyCode == 57, case .modifier(.maskAlphaShift) = key, lock != capsLock { capsLockPressed() }
+            capsLock = lock
         default:  // pointer moved
             queueMove(); return
         }
@@ -840,12 +855,31 @@ final class Probe {
         worker.submit(Job(point: p, sequence: sequence, gesture: gesture, ocrOnly: false))
     }
 
-    func keyChanged() { keyIsDown = false; update(pointer()) }
+    /// Caps Lock as the scan key: the flag is the lock state, not "held", so each toggle is one press at the pointer.
+    func capsLockPressed() {
+        guard state.enabled, perms?.ax == true else { return }
+        let p = pointer()
+        gesture += 1; sequence += 1
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0  // as update() sends it
+        send(["kind": "shift-down", "gesture": gesture, "x": p.x, "y": p.y])
+        send(["kind": "cursor", "x": p.x, "y": p.y, "pid": pid, "hwnd": 0, "shift": true, "sequence": sequence, "gesture": gesture, "delegated": false])
+        worker.submit(Job(point: p, sequence: sequence, gesture: gesture, ocrOnly: false))
+        send(["kind": "shift-up", "gesture": gesture])
+        lastScan = p
+        debug("key: press \(scanKey(state.scanKey))")
+    }
+
+    /// After a settings push: a key held down stays held unless the scan key itself changed.
+    func keyChanged() {
+        if state.scanKey != keyFor { keyFor = state.scanKey; keyIsDown = false }
+        update(pointer())
+    }
 
     func isHeld() -> Bool {
         guard state.enabled, perms?.ax == true else { return false }
         switch scanKey(state.scanKey) {
-        case .modifier(let flag): return CGEventSource.flagsState(.combinedSessionState).contains(flag)
+        case .modifier(let flag):  // Caps Lock's flag is its lock state: pressed, never held (capsLockPressed)
+            return flag != .maskAlphaShift && CGEventSource.flagsState(.combinedSessionState).contains(flag)
         case .key(let code):
             // keyUp can be missed (Secure Event Input): the event source state says whether it is still held.
             if keyIsDown && !CGEventSource.keyState(.combinedSessionState, key: code) { keyIsDown = false }
@@ -877,7 +911,7 @@ signal(SIGPIPE, SIG_IGN)
 // main.cjs stops the reader with SIGTERM: put Chromium browsers back first.
 signal(SIGTERM, SIG_IGN)
 let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-termSource.setEventHandler { Media.queue.sync {}; restoreApps(); exit(0) }
+termSource.setEventHandler { Media.queue.sync {}; restoreApps(); outQueue.sync {}; exit(0) }
 termSource.resume()
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
