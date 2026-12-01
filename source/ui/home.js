@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);const host=window.desktopHost;
 let t=I18N.translator('en'),language='en',last=null;
 function setLanguage(next){
   language=I18N.strings[next]?next:'en';t=I18N.translator(language);document.documentElement.lang=language;
-  I18N.apply(document,t);if(/Macintosh/.test(navigator.userAgent)){$('autostart-label').textContent=t('autostart.mac');$('pause-video-section').hidden=false;}$('language').value=language;if(last)update(last);
+  I18N.apply(document,t);if(/Macintosh/.test(navigator.userAgent))$('autostart-label').textContent=t('autostart.mac');$('language').value=language;if(last)update(last);
 }
 function update(s){
   last=s;
@@ -32,7 +32,7 @@ function update(s){
 $('language').replaceChildren(...Object.entries(I18N.languages).map(([code,name])=>new Option(name,code)));
 setLanguage('en');
 host.onStatus(update);
-host.command('status').then(s=>{update(s);$('anki-server').value=s.preferences.ankiServer;$('anki-deck').value=s.preferences.ankiDeck;$('autostart').checked=s.preferences.startAtLogin;$('ocr-toggle').checked=s.preferences.ocrEnabled!==false;$('pause-video-toggle').checked=s.preferences.pauseVideo!==false;});
+host.command('status').then(s=>{update(s);$('anki-server').value=s.preferences.ankiServer;$('anki-deck').value=s.preferences.ankiDeck;$('autostart').checked=s.preferences.startAtLogin;$('ocr-toggle').checked=s.preferences.ocrEnabled!==false;});
 $('language').onchange=()=>host.command('set-language',{language:$('language').value});
 // macOS names the keys Control and Option.
 if(/Macintosh/.test(navigator.userAgent))for(const [key,label] of [['ctrl','Control'],['alt','Option']]){const b=document.querySelector(`#key-menu button[data-key="${key}"]`);if(b)b.textContent=label;}
@@ -66,5 +66,4 @@ $('custom-key').onclick=()=>{$('key-capture').hidden=false;$('custom-key').blur(
 $('wizard').onclick=()=>host.command('open-setup');$('perapera').onclick=()=>host.command('open-link',{id:'perapera'});$('settings').onclick=()=>host.command('settings');
 $('autostart').onchange=()=>host.command('start-at-login',{enabled:$('autostart').checked});
 $('ocr-toggle').onchange=()=>host.command('ocr-toggle',{enabled:$('ocr-toggle').checked});
-$('pause-video-toggle').onchange=()=>host.command('pause-video-toggle',{enabled:$('pause-video-toggle').checked});
 for(const [id,action] of [['anki-test','anki-test'],['anki-prepare','anki-prepare']])$(id).onclick=async()=>{const b=$(id);b.disabled=true;$('anki-result').textContent=t('anki.connecting');try{const r=await host.command(action,{server:$('anki-server').value,key:$('anki-key').value,deck:$('anki-deck').value});$('anki-result').textContent=r.ok===false?r.message:t(action==='anki-test'?'anki.answers':'anki.ready');}catch(e){$('anki-result').textContent=e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/,'');}finally{b.disabled=false;}};

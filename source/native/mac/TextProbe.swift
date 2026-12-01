@@ -296,11 +296,6 @@ final class ShotBox { let lock = NSLock(); var value = Shot.failed; var closed =
     func set(_ v: Shot) { lock.lock(); if !closed { value = v }; lock.unlock() }
     func close() -> Shot { lock.lock(); closed = true; let v = value; lock.unlock(); return v } }
 /// Screen Recording as ScreenCaptureKit last answered it (CGPreflightScreenCaptureAccess caches until relaunch).
-/// A time other threads can read: when something last happened.
-final class Stamp { private let lock = NSLock(); private var t = Date.distantPast
-    func mark() { lock.lock(); t = Date(); lock.unlock() }
-    var age: TimeInterval { lock.lock(); defer { lock.unlock() }; return Date().timeIntervalSince(t) }
-}
 final class Flag { private let lock = NSLock(); private var v: Bool?
     var value: Bool? { get { lock.lock(); defer { lock.unlock() }; return v } set { lock.lock(); v = newValue; lock.unlock() } } }
 let screenGranted = Flag()
@@ -503,134 +498,6 @@ func readOcr(_ p: CGPoint, own: Set<pid_t>, gesture: Int64 = -1) -> [String: Any
             "approximate": true, "confidence": hit.confidence, "capture": "screen"]
 }
 
-// MARK: - Pausing video while the popup is open
-
-/// Pauses the app under the pointer while its popup is open, and plays it again when the popup closes.
-/// Safe by construction: it acts only on an app that is playing sound right now (Core Audio's process list), resumes
-/// only what it paused and only while that app is still silent, and undoes a media key that started another app.
-enum Media {
-    /// Players where Space is play/pause; Space goes straight to that app, not to whatever has the keyboard.
-    static let spacePlayers: Set<String> = ["com.westbridge.stremio5-mac", "com.stremio.stremio", "com.colliderli.iina",
-        "org.videolan.vlc", "com.apple.QuickTimePlayerX", "io.mpv", "com.firecore.infuse", "com.movist.MovistPro"]
-    enum Method: String { case space, mediaKey = "media-key" }
-    static let queue = DispatchQueue(label: "media")
-    /// `confirmed` is false for a media key after which the app still played (the browser's other tab, an AudioContext,
-    /// slow output): resume then presses the key again without waiting for silence, to put back what it toggled.
-    typealias Paused = (pid: pid_t, bundle: String, method: Method, confirmed: Bool)
-    static var paused: Paused?  // queue only
-    /// A browser keeps its sound output open for about 5 s after a pause, so Core Audio cannot tell "just paused" from
-    /// "playing". After the user's own key press, click or media key in the last 6 s, nothing is pressed.
-    static let userInput = Stamp(), ownKey = Stamp()
-    static let recentInput: TimeInterval = 6
-
-    private static func address(_ s: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
-        .init(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    }
-    /// Bundle IDs of the processes sending sound to an output now (helpers too, e.g. com.google.Chrome.helper).
-    static func playing() -> Set<String> {
-        guard #available(macOS 14.4, *) else { return [] }  // no process list before 14.4: never pauses
-        var a = address(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        guard AudioObjectGetPropertyDataSize(system, &a, 0, nil, &size) == noErr, size > 0 else { return [] }
-        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(system, &a, 0, nil, &size, &ids) == noErr else { return [] }
-        var out = Set<String>()
-        for id in ids {
-            var running: UInt32 = 0, s = UInt32(MemoryLayout<UInt32>.size), p = address(kAudioProcessPropertyIsRunningOutput)
-            guard AudioObjectGetPropertyData(id, &p, 0, nil, &s, &running) == noErr, running != 0 else { continue }
-            var bundle: Unmanaged<CFString>?; s = UInt32(MemoryLayout<Unmanaged<CFString>?>.size); p = address(kAudioProcessPropertyBundleID)
-            if AudioObjectGetPropertyData(id, &p, 0, nil, &s, &bundle) == noErr, let b = bundle?.takeRetainedValue() { out.insert(b as String) }
-        }
-        return out
-    }
-    static func plays(_ bundle: String, _ set: Set<String>) -> Bool { set.contains { $0 == bundle || $0.hasPrefix(bundle + ".") } }
-
-    static func postSpace(to pid: pid_t) {
-        let source = CGEventSource(stateID: .privateState)
-        for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: source, virtualKey: 49, keyDown: down); e?.flags = []; e?.postToPid(pid)
-        }
-    }
-    static func postPlayPause() {  // NX_KEYTYPE_PLAY, as the keyboard's play/pause key sends it
-        ownKey.mark()  // the event monitor sees this key too: not the user's
-        for down in [true, false] {
-            let state = down ? 0xa : 0xb
-            NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
-                               timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (16 << 16) | (state << 8), data2: -1)?
-                .cgEvent?.post(tap: .cghidEventTap)
-        }
-    }
-    static func press(_ method: Method, _ pid: pid_t) { if method == .space { postSpace(to: pid) } else { postPlayPause() } }
-    /// Waits up to `limit` seconds for `done` (checked every 100 ms): only right after a key was sent, never idle.
-    static func wait(_ limit: Double, until done: () -> Bool) -> Bool {
-        for _ in 0..<Int(limit * 10) { if done() { return true }; Thread.sleep(forTimeInterval: 0.1) }
-        return done()
-    }
-
-    /// Safari plays through WebKit's shared GPU process, not a helper under its own bundle ID.
-    static func sources(_ bundle: String) -> [String] { bundle == "com.apple.Safari" ? [bundle, "com.apple.WebKit.GPU"] : [bundle] }
-    static func playsApp(_ bundle: String, _ set: Set<String>) -> Bool { sources(bundle).contains { plays($0, set) } }
-    /// What else is playing: everything but the target app and YomiDesktop itself (its pronunciation audio).
-    static func others(_ bundle: String, _ set: Set<String>) -> Set<String> {
-        let own = Set(state.own.compactMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
-        return set.filter { b in !playsApp(bundle, [b]) && !own.contains { b == $0 || b.hasPrefix($0 + ".") } }
-    }
-    /// After a media key: did it reach another app? The key is only used when no other app plays, so the one way it
-    /// can go astray is starting a paused player (Music, Spotify): another app starts within 0.6 s. Then press it again
-    /// to put that back. An app that stops is not counted (none was playing).
-    static func mediaKeyMissed(_ bundle: String, before: Set<String>, action: String) -> Bool {
-        let was = others(bundle, before)
-        guard wait(0.6, until: { !others(bundle, playing()).isSubset(of: was) }) else { return false }
-        postPlayPause(); report(action, "\(bundle) media key reached another app, undone"); return true
-    }
-
-    static func pause(pid: pid_t) {
-        queue.async {
-            guard paused == nil else { return }
-            guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { report("pause", "no app"); announce(); return }
-            let before = playing()
-            guard playsApp(bundle, before) else { report("pause", "\(bundle) silent"); announce(); return }
-            let age = userInput.age
-            guard age >= recentInput else {
-                report("pause", "\(bundle) user input \(String(format: "%.1f", age)) s ago, may be paused already: left alone"); announce(); return }
-            // Browsers keep their output running while a video is paused, so "playing" cannot be told from "paused"
-            // and the play/pause key would start a paused video: only the players in `spacePlayers` are paused.
-            guard spacePlayers.contains(bundle) else { report("pause", "\(bundle) not a known player: left alone"); announce(); return }
-            let method: Method = .space
-            // The media key goes to the system's "now playing" app: with another app also playing it could be that
-            // one (music in the background), so the key is only used when the target is the only app playing.
-            if method == .mediaKey, !others(bundle, before).isEmpty { report("pause", "\(bundle) not the only app playing: left alone"); announce(); return }
-            press(method, pid)
-            if method == .mediaKey, mediaKeyMissed(bundle, before: before, action: "pause") { return }
-            if wait(1.5, until: { !playsApp(bundle, playing()) }) { paused = (pid, bundle, method, true); report("pause", "\(bundle) paused by \(method.rawValue)"); announce() }
-            else if method == .mediaKey {
-                paused = (pid, bundle, method, false); report("pause", "\(bundle) still playing after media-key: pressed again on resume"); announce()
-            } else { report("pause", "\(bundle) still playing after \(method.rawValue): not resumed later"); announce() }
-        }
-    }
-    /// `known` is what main.cjs kept from an earlier helper (this one restarted while the video was paused).
-    static func resume(known: Paused?) {
-        queue.async {
-            guard let p = paused ?? known else { return }
-            paused = nil; announce()
-            // The user may have pressed play already, or closed the app (or its pid now belongs to another app).
-            let before = playing()
-            // An unconfirmed media-key pause may have left the app playing: the key is pressed again regardless.
-            guard NSRunningApplication(processIdentifier: p.pid)?.bundleIdentifier == p.bundle, !p.confirmed || !playsApp(p.bundle, before) else {
-                report("resume", "\(p.bundle) already playing or gone"); return }
-            if p.method == .mediaKey, !others(p.bundle, before).isEmpty { report("resume", "\(p.bundle) another app is playing now: left paused"); return }
-            press(p.method, p.pid)
-            if p.method == .mediaKey, mediaKeyMissed(p.bundle, before: before, action: "resume") { return }
-            report("resume", "\(p.bundle) by \(p.method.rawValue)\(p.confirmed ? "" : " (unconfirmed pause)")")
-        }
-    }
-    /// Tells main.cjs what is paused (or nil), so a restarted helper can still resume it.
-    static func announce() {
-        send(["kind": "media-paused", "paused": paused.map { ["pid": Int($0.pid), "bundle": $0.bundle, "method": $0.method.rawValue, "confirmed": $0.confirmed] as [String: Any] } ?? NSNull()])
-    }
-    static func report(_ action: String, _ detail: String) { debug("media: \(action): \(detail)") }
-}
-
 // MARK: - Worker: always runs the newest request, drops the ones it replaced
 
 struct Job { let point: CGPoint; let sequence: Int64; let gesture: Int64; let ocrOnly: Bool; var queued = DispatchTime.now() }
@@ -720,23 +587,13 @@ func readCommands() {
             if let o = d["debugProbe"] as? [String: Any], let pid = o["pid"] as? Int, let needle = o["text"] as? String {
                 DispatchQueue.global().async { debugProbe(pid: pid_t(pid), needle: needle) }
             }
-            if let m = d["media"] as? [String: Any] {
-                if m["action"] as? String == "pause", let pid = m["pid"] as? Int, pid > 0 { Media.pause(pid: pid_t(pid)) }
-                else if m["action"] as? String == "resume" {
-                    let k = m["known"] as? [String: Any]
-                    let confirmed = (k?["confirmed"] as? Bool) ?? true  // an older main.cjs sends none: confirmed
-                    let known = (k?["pid"] as? Int).flatMap { pid in (k?["bundle"] as? String).flatMap { b in
-                        (k?["method"] as? String).flatMap(Media.Method.init(rawValue:)).map { (pid_t(pid), b, $0, confirmed) } } }
-                    Media.resume(known: known)
-                }
-            }
             if let what = d["requestPermission"] as? String { DispatchQueue.main.async { probe.request(what) } }
             if d["checkPermissions"] as? Bool == true { DispatchQueue.main.async { probe.checkPermissions(probeScreen: true) } }
             if d["scanKey"] != nil || d["enabled"] != nil { DispatchQueue.main.async { probe.keyChanged() } }
             if let w = d["ownerWindow"] { send(["kind": "owner-attached", "window": w, "ok": false]) }
         }
-        // main.cjs closed the pipe: a resume it sent last finishes first, and its events are written before exit.
-        Media.queue.sync {}; restoreApps(); outQueue.sync {}; exit(0)
+        // main.cjs closed the pipe: events already queued are written before exit.
+        restoreApps(); outQueue.sync {}; exit(0)
     }.start()
 }
 
@@ -767,7 +624,6 @@ func cli() -> Bool {
         print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
         exit(0)
     }
-    if a.count == 2, a[1] == "--playing" { print(Media.playing().sorted().joined(separator: "\n")); exit(0) }  // read-only
     if a.count == 4, a[1] == "--point", let x = Double(a[2]), let y = Double(a[3]) {
         let data = lookup(Job(point: CGPoint(x: x, y: y), sequence: 0, gesture: 0, ocrOnly: false))
         print(String(data: try! JSONSerialization.data(withJSONObject: data ?? NSNull(), options: [.fragmentsAllowed]), encoding: .utf8)!)
@@ -804,7 +660,7 @@ final class Probe {
         }
         if p.ax && monitor == nil {
             monitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp, .mouseMoved,
-                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .otherMouseUp, .systemDefined]) { [weak self] e in self?.handle(e) }
+                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .otherMouseDown, .otherMouseUp]) { [weak self] e in self?.handle(e) }
             send(["kind": "shortcut-hook", "ok": monitor != nil])
         }
         // CGPreflightScreenCaptureAccess keeps its first answer until relaunch: ask ScreenCaptureKit instead,
@@ -833,20 +689,13 @@ final class Probe {
         switch e.type {
         case .keyDown:
             if e.keyCode == 53 { send(["kind": "escape"]) }
-            if case .key(let code) = key, code == e.keyCode { keyIsDown = true } else if e.keyCode != 53 { Media.userInput.mark() }
+            if case .key(let code) = key, code == e.keyCode { keyIsDown = true }
         case .keyUp:
             if case .key(let code) = key, code == e.keyCode { keyIsDown = false }
         case .otherMouseDown, .otherMouseUp:
             if case .mouse(let b) = key, e.buttonNumber == b { keyIsDown = e.type == .otherMouseDown }
-            else if e.type == .otherMouseDown { Media.userInput.mark() }
         case .leftMouseDown:
-            Media.userInput.mark()
             let p = pointer(); send(["kind": "pointer-down", "x": p.x, "y": p.y])
-        case .rightMouseDown:
-            Media.userInput.mark(); return
-        case .systemDefined:  // subtype 8: media and volume keys; only a play/pause key the helper did not send counts
-            if e.subtype.rawValue == 8, (e.data1 >> 16) & 0xff == 16, Media.ownKey.age > 1 { Media.userInput.mark() }
-            return
         case .flagsChanged:
             let lock = e.modifierFlags.contains(.capsLock)
             if e.keyCode == 57, case .modifier(.maskAlphaShift) = key, lock != capsLock { capsLockPressed() }
@@ -935,7 +784,7 @@ signal(SIGPIPE, SIG_IGN)
 // main.cjs stops the reader with SIGTERM: put Chromium browsers back first.
 signal(SIGTERM, SIG_IGN)
 let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-termSource.setEventHandler { Media.queue.sync {}; restoreApps(); outQueue.sync {}; exit(0) }
+termSource.setEventHandler { restoreApps(); outQueue.sync {}; exit(0) }
 termSource.resume()
 let app = NSApplication.shared
 app.setActivationPolicy(.prohibited)
