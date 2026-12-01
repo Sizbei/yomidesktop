@@ -134,7 +134,9 @@ through `{requestPermission:'accessibility'|'screen'}`, which also adds YomiDesk
 ## Pause video while looking up (macOS)
 
 Setting `pauseVideo` (on by default). When the popup opens over an app that is playing sound (Core Audio's process
-list, macOS 14.4+), the helper pauses it: Space sent to that app for known players (Stremio, IINA, VLC, QuickTime,
+list, macOS 14.4+) and the user has not pressed a key (other than the scan key and Esc), clicked or pressed a media key
+in the last 6 s, the helper pauses it. (A browser keeps its output open about 5 s after a pause, so a video the user
+just paused still counts as playing; pressing play/pause then would start it.) Pausing: Space sent to that app for known players (Stremio, IINA, VLC, QuickTime,
 mpv, Infuse, Movist), otherwise the play/pause media key, used only when that app is the only one playing (so
 background music is never toggled) and pressed again if another app started within 0.6 s (the key reached a paused player). If the app still plays after
 the media key (browsers play every tab through one process), the pause is kept as unconfirmed. It resumes when the

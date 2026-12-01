@@ -296,6 +296,11 @@ final class ShotBox { let lock = NSLock(); var value = Shot.failed; var closed =
     func set(_ v: Shot) { lock.lock(); if !closed { value = v }; lock.unlock() }
     func close() -> Shot { lock.lock(); closed = true; let v = value; lock.unlock(); return v } }
 /// Screen Recording as ScreenCaptureKit last answered it (CGPreflightScreenCaptureAccess caches until relaunch).
+/// A time other threads can read: when something last happened.
+final class Stamp { private let lock = NSLock(); private var t = Date.distantPast
+    func mark() { lock.lock(); t = Date(); lock.unlock() }
+    var age: TimeInterval { lock.lock(); defer { lock.unlock() }; return Date().timeIntervalSince(t) }
+}
 final class Flag { private let lock = NSLock(); private var v: Bool?
     var value: Bool? { get { lock.lock(); defer { lock.unlock() }; return v } set { lock.lock(); v = newValue; lock.unlock() } } }
 let screenGranted = Flag()
@@ -513,6 +518,10 @@ enum Media {
     /// slow output): resume then presses the key again without waiting for silence, to put back what it toggled.
     typealias Paused = (pid: pid_t, bundle: String, method: Method, confirmed: Bool)
     static var paused: Paused?  // queue only
+    /// A browser keeps its sound output open for about 5 s after a pause, so Core Audio cannot tell "just paused" from
+    /// "playing". After the user's own key press, click or media key in the last 6 s, nothing is pressed.
+    static let userInput = Stamp(), ownKey = Stamp()
+    static let recentInput: TimeInterval = 6
 
     private static func address(_ s: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
         .init(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -543,6 +552,7 @@ enum Media {
         }
     }
     static func postPlayPause() {  // NX_KEYTYPE_PLAY, as the keyboard's play/pause key sends it
+        ownKey.mark()  // the event monitor sees this key too: not the user's
         for down in [true, false] {
             let state = down ? 0xa : 0xb
             NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
@@ -580,6 +590,9 @@ enum Media {
             guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { report("pause", "no app"); announce(); return }
             let before = playing()
             guard playsApp(bundle, before) else { report("pause", "\(bundle) silent"); announce(); return }
+            let age = userInput.age
+            guard age >= recentInput else {
+                report("pause", "\(bundle) user input \(String(format: "%.1f", age)) s ago, may be paused already: left alone"); announce(); return }
             let method: Method = spacePlayers.contains(bundle) ? .space : .mediaKey
             // The media key goes to the system's "now playing" app: with another app also playing it could be that
             // one (music in the background), so the key is only used when the target is the only app playing.
@@ -788,7 +801,7 @@ final class Probe {
         }
         if p.ax && monitor == nil {
             monitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp, .mouseMoved,
-                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .otherMouseDown, .otherMouseUp]) { [weak self] e in self?.handle(e) }
+                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .otherMouseUp, .systemDefined]) { [weak self] e in self?.handle(e) }
             send(["kind": "shortcut-hook", "ok": monitor != nil])
         }
         // CGPreflightScreenCaptureAccess keeps its first answer until relaunch: ask ScreenCaptureKit instead,
@@ -817,13 +830,20 @@ final class Probe {
         switch e.type {
         case .keyDown:
             if e.keyCode == 53 { send(["kind": "escape"]) }
-            if case .key(let code) = key, code == e.keyCode { keyIsDown = true }
+            if case .key(let code) = key, code == e.keyCode { keyIsDown = true } else if e.keyCode != 53 { Media.userInput.mark() }
         case .keyUp:
             if case .key(let code) = key, code == e.keyCode { keyIsDown = false }
         case .otherMouseDown, .otherMouseUp:
             if case .mouse(let b) = key, e.buttonNumber == b { keyIsDown = e.type == .otherMouseDown }
+            else if e.type == .otherMouseDown { Media.userInput.mark() }
         case .leftMouseDown:
+            Media.userInput.mark()
             let p = pointer(); send(["kind": "pointer-down", "x": p.x, "y": p.y])
+        case .rightMouseDown:
+            Media.userInput.mark(); return
+        case .systemDefined:  // subtype 8: media and volume keys; only a play/pause key the helper did not send counts
+            if e.subtype.rawValue == 8, (e.data1 >> 16) & 0xff == 16, Media.ownKey.age > 1 { Media.userInput.mark() }
+            return
         case .flagsChanged:
             let lock = e.modifierFlags.contains(.capsLock)
             if e.keyCode == 57, case .modifier(.maskAlphaShift) = key, lock != capsLock { capsLockPressed() }
