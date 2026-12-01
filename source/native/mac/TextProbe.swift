@@ -593,7 +593,10 @@ enum Media {
             let age = userInput.age
             guard age >= recentInput else {
                 report("pause", "\(bundle) user input \(String(format: "%.1f", age)) s ago, may be paused already: left alone"); announce(); return }
-            let method: Method = spacePlayers.contains(bundle) ? .space : .mediaKey
+            // Browsers keep their output running while a video is paused, so "playing" cannot be told from "paused"
+            // and the play/pause key would start a paused video: only the players in `spacePlayers` are paused.
+            guard spacePlayers.contains(bundle) else { report("pause", "\(bundle) not a known player: left alone"); announce(); return }
+            let method: Method = .space
             // The media key goes to the system's "now playing" app: with another app also playing it could be that
             // one (music in the background), so the key is only used when the target is the only app playing.
             if method == .mediaKey, !others(bundle, before).isEmpty { report("pause", "\(bundle) not the only app playing: left alone"); announce(); return }
