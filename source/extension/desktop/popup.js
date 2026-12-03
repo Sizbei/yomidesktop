@@ -56,6 +56,9 @@ await Application.main(true,async(application)=>{
     summary:()=>({count:display.dictionaryEntries.length,query:display.query,text:document.querySelector('#dictionary-entries').innerText.slice(0,1000)}),
   };
   window.desktopHost.onLookup(async(payload)=>{await window.yomiDesktop.lookup(payload);});
+  // Option/Alt can be the lookup key and is often still held when scrolling: keep Yomitan's Alt+wheel
+  // (jump to the next entry per wheel step) from turning a trackpad swipe into a jump to the last entry.
+  window.addEventListener('wheel',(e)=>{if(e.altKey&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey)e.stopImmediatePropagation();},{capture:true,passive:true});
   document.addEventListener('keydown',(e)=>{if(e.key==='Escape'){e.preventDefault();window.desktopHost.closePopup();}});
   // Diagnostics in data/diagnostics.log: errors, audio that fails to play and popup notices.
   addEventListener('error',e=>window.desktopHost.log('popup-js-error',e.message));
