@@ -25,7 +25,7 @@ function update(s){
   $('toggle').checked=Boolean(s.enabled);$('toggle-label').textContent=t(s.enabled?'on':'paused');document.body.classList.toggle('paused',!s.enabled);
   // The count sits in the section title; the line below only speaks when there is nothing to count.
   $('dictionary-count').textContent=s.dictionaries.length?t('dict.count',{n:s.dictionaries.length}):'';
-  $('dict-description').textContent=s.dictionaries.length?'':t(s.dictionariesLoaded?'dict.none':'dict.loading');$('dict-description').hidden=Boolean(s.dictionaries.length);
+  $('dict-description').textContent=s.dictionaries.length?'':t(s.dictionariesLoaded||s.error?'dict.none':'dict.loading');$('dict-description').hidden=Boolean(s.dictionaries.length);
   // A dictionary whose import was interrupted is listed but empty: offer to install it again.
   const broken=s.repairable||[];
   $('dict-repair').hidden=!broken.length&&!s.setupProgress;

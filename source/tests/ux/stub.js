@@ -1,32 +1,86 @@
-// Stateful fake desktopHost. ?state=perms|ready|loading|broken|paused|nodicts|repairing &lang=it
+// Stateful fake desktopHost that follows main.cjs: same status shape (phase/phaseKey/phaseVars/ready/error), same
+// command results, IPC-style rejections. Query: state=ready|perms|broken|nodicts|loading|paused|repairing|crashed,
+// lang=it, mac=1, fail=anki,dict,repair, engine=slow. window.__stub.snapshot()/restore() isolate test cases.
 (function(){
-if(new URLSearchParams(location.search).get('mac')==='1')Object.defineProperty(navigator,'userAgent',{get:()=>'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140 Safari/537.36'});
-const q=new URLSearchParams(location.search);const state=q.get('state')||'ready';const lang=q.get('lang')||'en';
-const S=k=>I18N.strings[lang][k]??I18N.strings.en[k];
-const dicts=['Jitendex [2026-11-02]','JMnedict [2026-11-02]','KANJIDIC [2026-11-02]','BCCWJ','JPDB'].map(title=>({title}));
-const status={language:lang,scanKeyLabel:'Shift',scanKeyId:'shift',enabled:state!=='paused',ready:!['loading','broken'].includes(state),dictionariesLoaded:state!=='loading',
- phase:state==='broken'?S('phase.failed').replace('{key}','Shift'):S('phase.ready').replace('{key}','Shift'),error:state==='broken',
- dictionaries:['loading','nodicts'].includes(state)?[]:dicts,repairable:state==='broken'?['JPDB']:[],total:state==='loading'?5:0,imported:2,
- setupProgress:state==='repairing'?{title:'JPDB',index:0,total:1,part:.4}:undefined,
+const q=new URLSearchParams(location.search);
+const isMac=q.get('mac')==='1';
+if(isMac)Object.defineProperty(navigator,'userAgent',{get:()=>'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140 Safari/537.36'});
+const STATES=['ready','perms','broken','nodicts','loading','paused','repairing','crashed'];
+const state=q.get('state')||'ready';if(!STATES.includes(state))throw new Error('stub: unknown state '+state);
+const fail=new Set((q.get('fail')||'').split(',').filter(Boolean));
+const slowEngine=q.get('engine')==='slow';
+const tr=(key,vars)=>I18N.translator(status?.language||q.get('lang')||'en')(key,vars);
+// main.cjs phase(): every status message keeps its key; only a startup crash sets error:true.
+const phase=(key,vars={})=>({phase:tr(key,vars),phaseKey:key,phaseVars:vars,ready:key==='phase.ready',error:false});
+const scanKeys={shift:'Shift',ctrl:isMac?'Control':'Ctrl',alt:isMac?'Option':'Alt'};
+// Mirrors setup.cjs suggestedDictionaries.
+const suggested=[['jitendex','Jitendex','dictionary','39 MB'],['jmnedict','JMnedict','names','11 MB'],['kanjidic','KANJIDIC','kanji','1 MB'],['bccwj','BCCWJ','frequency','19 MB'],['jpdb','JPDB','frequency','6 MB'],['jiten','Jiten','frequency','5 MB'],['jiten-youtube','Jiten (YouTube)','frequency','5 MB'],['jiten-drama','Jiten (Drama)','frequency','5 MB']].map(([id,title,kind,size])=>({id,title,kind,size}));
+const loaded=!['loading','crashed'].includes(state);
+const ipcError=message=>new Error("Error invoking remote method 'desktop:command': Error: "+message);
+let status;
+status={language:q.get('lang')||'en'};
+const prefs={language:status.language,enabled:state!=='paused',scanKey:'shift',ankiServer:'http://127.0.0.1:8765',ankiDeck:'Yomitan',ankiAutoMeaning:false,ankiPrepared:state!=='perms',startAtLogin:true,ocrEnabled:true};
+const flags={setupInfoCalls:0,installed:['jitendex']};
+const statePhase={loading:()=>phase('phase.start'),broken:()=>phase('phase.failed',{key:'Shift'}),crashed:()=>({phase:'Error: the dictionary engine did not start',phaseKey:null,phaseVars:undefined,ready:false,error:true})}[state]||(()=>phase('phase.ready',{key:'Shift'}));
+const ankiKey=state==='perms'?'anki.notConnected':'anki.connectedReady';
+Object.assign(status,{enabled:prefs.enabled,scanKeyLabel:'Shift',scanKeyId:'shift',native:true,version:'0.0.0-test',
+ dictionariesLoaded:loaded,dictionaries:loaded&&state!=='nodicts'?['Jitendex [2026-11-02]','JMnedict [2026-11-02]','KANJIDIC [2026-11-02]','BCCWJ','JPDB'].map(title=>({title})):[],
+ repairable:['broken','repairing'].includes(state)?['JPDB']:[],total:state==='loading'?5:0,imported:state==='loading'?2:0,
+ setupProgress:state==='repairing'?{title:'JPDB',index:0,total:1,part:.4}:null,
  permissions:state==='perms'?{accessibility:false,screen:true}:{accessibility:true,screen:true},
- anki:S(state==='perms'?'anki.notConnected':'anki.connectedReady'),ocr:S('ocr.ready'),
- preferences:{ankiServer:'http://127.0.0.1:8765',ankiDeck:'Yomitan',startAtLogin:true,ocrEnabled:true}};
-const info={language:lang,scanKey:'shift',ankiDeck:'Yomitan',ankiAutoMeaning:false,engineReady:true,install:false,scanKeyLabel:'Shift',
- dictionaries:[['jitendex','Jitendex','Dictionary','about.jitendex','34 MB',true],['jmnedict','JMnedict','Names','about.jmnedict','16 MB',false],['kanjidic','KANJIDIC','Kanji','about.kanjidic','3 MB',false],['bccwj','BCCWJ','Frequency','about.bccwj','2 MB',false],['jpdb','JPDB','Frequency','about.jpdb','4 MB',false],['jiten','Jiten','Frequency','about.jiten','3 MB',false]].map(([id,title,kind,about,size,installed])=>({id,title,kind,about:S(about),size,installed}))};
-const listeners=[];const emit=()=>listeners.forEach(f=>f(JSON.parse(JSON.stringify(status))));
+ anki:tr(ankiKey),ankiKey,ocr:tr('ocr.ready'),...statePhase()});
+const engineReady=()=>loaded&&(!slowEngine||flags.setupInfoCalls>2);
+const listeners=[];const copy=o=>JSON.parse(JSON.stringify(o));
+const emit=()=>{const s=copy(status);listeners.forEach(f=>f(s));};
+const setStatus=update=>{Object.assign(status,update);emit();};
+// Timers started by one case must not change the state restored for the next one.
+let generation=0;const later=(ms,fn)=>{const g=generation;return new Promise((res,rej)=>setTimeout(()=>{if(g!==generation)return;try{res(fn());}catch(e){rej(e);}},ms));};
 const log=window.__commands=[];
-const fail=q.get('fail')||'';
+const setupInfo=()=>({install:null,justInstalled:false,scanKey:prefs.scanKey,scanKeyLabel:status.scanKeyLabel,language:prefs.language,
+ dictionaries:suggested.map(d=>({...d,kind:tr('kind.'+d.kind),about:tr('about.'+d.id),installed:flags.installed.includes(d.id)})),
+ engineReady:engineReady(),ankiServer:prefs.ankiServer,ankiDeck:prefs.ankiDeck,ankiAutoMeaning:prefs.ankiAutoMeaning,ankiPrepared:prefs.ankiPrepared,startAtLogin:prefs.startAtLogin});
+function install(ids){
+ if(!engineReady())throw ipcError(tr('err.starting'));
+ const wanted=suggested.filter(d=>ids.includes(d.id));
+ return later(150,()=>{const results=wanted.map(d=>fail.has('dict')?{id:d.id,ok:false,message:'Failed to fetch'}:{id:d.id,ok:true});
+  for(const r of results)if(r.ok&&!flags.installed.includes(r.id))flags.installed.push(r.id);
+  setStatus({setupProgress:null,dictionariesLoaded:true});return results;});
+}
 const handlers={
- status:()=>status,'setup-info':()=>info,
- 'browser-import-list':()=>state==='perms'?[{id:'c',browser:'Chrome',profile:'Default',bytes:312e6,hasSettings:true}]:[],
- toggle:p=>{status.enabled=p.enabled;emit();return {ok:true};},
- 'set-key':p=>{status.scanKeyLabel=p.label||({shift:'Shift',ctrl:'Control',alt:'Option'})[p.key];status.scanKeyId=p.key;emit();return {ok:true};},
- 'set-language':p=>{status.language=p.language;info.language=p.language;emit();return {ok:true};},
- 'anki-test':()=>new Promise((res,rej)=>setTimeout(()=>fail.includes('anki')?rej(new Error("Error invoking remote method 'x': Error: "+S('anki.openHint').trim())):res({ok:true}),150)),
- 'anki-prepare':()=>new Promise(res=>setTimeout(()=>res({ok:true}),150)),
- 'install-dictionaries':()=>new Promise(res=>setTimeout(()=>res(info.dictionaries.filter(d=>!d.installed).map(d=>({id:d.id,ok:!fail.includes('dict')}))),150)),
- 'repair-dictionaries':()=>{status.setupProgress={title:'JPDB',index:0,total:1,part:.2};emit();return {ok:true};},
+ status:()=>({...copy(status),preferences:{...prefs,ankiKey:undefined}}),
+ 'setup-info':()=>{flags.setupInfoCalls++;return setupInfo();},
+ 'browser-import-list':()=>isMac&&state==='perms'?[{id:'c',browser:'Chrome',profile:'Default',bytes:312e6,hasSettings:true,running:false}]:[],
+ 'browser-import':()=>({ok:true}),
+ toggle:p=>{prefs.enabled=Boolean(p.enabled);setStatus({enabled:prefs.enabled});return copy(status);},
+ 'ocr-toggle':p=>{prefs.ocrEnabled=Boolean(p.enabled);setStatus({ocr:tr(prefs.ocrEnabled?'ocr.ready':'ocr.off')});return true;},
+ 'set-key':p=>{let next=String(p.key),label=scanKeys[next];
+  if(next==='custom'){const code=Number(p.code);label=String(p.label||'').trim().slice(0,20);const modifier={16:'shift',17:'ctrl',18:'alt'}[code];
+   if(modifier){next=modifier;label=scanKeys[next];}else if(!Number.isInteger(code)||code<4||code===7||code>254||code===27||!label)throw ipcError(tr('err.badKey'));}
+  else if(!label)throw ipcError(tr('err.badKey'));
+  prefs.scanKey=next;setStatus({...(engineReady()?phase('phase.ready',{key:label}):{}),scanKeyLabel:label,scanKeyId:next});return true;},
+ 'set-language':p=>{const next=String(p.language);if(!I18N.strings[next])throw ipcError(tr('err.command'));prefs.language=next;status.language=next;
+  const update={language:next,anki:tr(status.ankiKey||(prefs.ankiPrepared?'anki.prepared':'anki.todo')),ocr:tr(prefs.ocrEnabled?'ocr.ready':'ocr.off')};
+  if(status.phaseKey)Object.assign(update,phase(status.phaseKey,status.phaseVars));setStatus(update);return true;},
+ 'anki-test':()=>later(150,()=>{if(fail.has('anki')){setStatus({anki:tr('anki.notConnected'),ankiKey:'anki.notConnected'});return {ok:false,message:tr('anki.openHint')+'connect ECONNREFUSED 127.0.0.1:8765'};}
+  setStatus({anki:tr('anki.connected'),ankiKey:'anki.connected'});return {ok:true,version:6};}),
+ 'anki-prepare':p=>later(150,()=>{const deck=String(p.deck||prefs.ankiDeck).trim();if(!deck||deck.length>200)throw ipcError(tr('anki.badDeck'));
+  if(fail.has('anki'))throw ipcError(tr('anki.openHint')+'connect ECONNREFUSED 127.0.0.1:8765');
+  Object.assign(prefs,{ankiDeck:deck,ankiPrepared:true});setStatus({anki:tr('anki.connectedReady'),ankiKey:'anki.connectedReady'});return {model:'Yomitan Japanese',deck,version:6};}),
+ 'install-dictionaries':p=>install(p.ids||[]),
+ 'repair-dictionaries':()=>{if(fail.has('repair'))throw ipcError(tr('err.starting'));
+  if(!engineReady())throw ipcError(tr('err.starting'));
+  setStatus({setupProgress:{title:'JPDB',index:0,total:1}});
+  return later(150,()=>{setStatus({setupProgress:null,repairable:[]});return [{id:'jpdb',ok:true}];});},
+ 'start-at-login':p=>{prefs.startAtLogin=Boolean(p.enabled);return true;},
+ 'finish-setup':p=>{if(p.startAtLogin!==undefined)prefs.startAtLogin=Boolean(p.startAtLogin);return true;},
 };
-window.desktopHost={onStatus(f){listeners.push(f);},command(name,payload){log.push([name,payload]);const h=handlers[name];try{return Promise.resolve(h?h(payload||{}):{ok:true});}catch(e){return Promise.reject(e);}}};
+for(const name of ['settings','open-setup','open-link','request-permission','open-backup','lookup','quit'])handlers[name]=()=>true;
+window.desktopHost={onStatus(f){listeners.push(f);return ()=>{const i=listeners.indexOf(f);if(i>=0)listeners.splice(i,1);};},
+ command(name,payload){log.push([name,payload]);const h=handlers[name];
+  try{if(!h)throw ipcError(tr('err.command'));return Promise.resolve(h(payload||{}));}catch(e){return Promise.reject(e);}}};
+const replace=(target,source)=>{for(const k of Object.keys(target))delete target[k];Object.assign(target,copy(source));};
+window.__stub={state,fail,slowEngine,suggestedCount:suggested.length,status,prefs,flags,
+ snapshot:()=>copy({status,prefs,flags}),
+ restore(snap){generation++;replace(status,snap.status);replace(prefs,snap.prefs);replace(flags,snap.flags);emit();}};
 window.__emit=emit;window.__status=status;
 })();
