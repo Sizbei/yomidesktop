@@ -33,8 +33,9 @@ function update(s){
   $('dict-repair-button').hidden=Boolean(s.setupProgress);$('dict-repair-button').textContent=t('dict.repair');
   $('dictionaries').closest('details').hidden=!s.dictionaries.length;$('dictionaries').replaceChildren(...s.dictionaries.map(d=>{const li=document.createElement('li');li.textContent=d.title;return li;}));
   // macOS: the panel shows while a permission is missing.
-  const perms=s.permissions;MacPermissions.render($('mac-perms'),perms&&(!perms.accessibility||!perms.screen)?perms:undefined,t,host);
-  if(s.browserImport!==browserStatus){browserStatus=s.browserImport;renderBrowserImport();}
+  const perms=s.permissions;MacPermissions.render($('mac-perms'),perms&&(!perms.accessibility||!perms.screen)?perms:undefined,t,host,()=>$('toggle').focus());
+  // Every update (a language change too) re-renders; BrowserImport skips a rebuild when nothing changed.
+  browserStatus=s.browserImport;renderBrowserImport();
   $('anki-state').textContent=s.anki;$('ocr-state').textContent=s.ocr||t('ocr.preparing');$('ocr-state').hidden=s.ocr===t('ocr.ready');
 }
 $('language').replaceChildren(...Object.entries(I18N.languages).map(([code,name])=>new Option(name,code)));

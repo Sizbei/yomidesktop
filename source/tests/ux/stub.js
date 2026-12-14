@@ -1,6 +1,7 @@
 // Stateful fake desktopHost that follows main.cjs: same status shape (phase/phaseKey/phaseVars/ready/error), same
 // command results, IPC-style rejections. Query: state=ready|perms|broken|nodicts|loading|paused|repairing|crashed,
 // lang=it, mac=1, fail=anki,dict,repair, engine=slow. window.__stub.snapshot()/restore() isolate test cases.
+// __stub.fail may also get info/infohang/infolate live (cases only).
 (function(){
 const q=new URLSearchParams(location.search);
 const isMac=q.get('mac')==='1';
@@ -37,7 +38,7 @@ const setStatus=update=>{Object.assign(status,update);emit();};
 let generation=0;const later=(ms,fn)=>{const g=generation;return new Promise((res,rej)=>setTimeout(()=>{if(g!==generation)return;try{res(fn());}catch(e){rej(e);}},ms));};
 const log=window.__commands=[];
 const setupInfo=()=>({install:null,justInstalled:false,scanKey:prefs.scanKey,scanKeyLabel:status.scanKeyLabel,language:prefs.language,
- dictionaries:suggested.map(d=>({...d,kind:tr('kind.'+d.kind),about:tr('about.'+d.id),installed:flags.installed.includes(d.id)})),
+ dictionaries:suggested.map(d=>({...d,kind:tr('kind.'+d.kind),about:tr('about.'+d.id),installed:engineReady()&&flags.installed.includes(d.id)})),
  engineReady:engineReady(),ankiServer:prefs.ankiServer,ankiDeck:prefs.ankiDeck,ankiAutoMeaning:prefs.ankiAutoMeaning,ankiPrepared:prefs.ankiPrepared,startAtLogin:prefs.startAtLogin});
 function install(ids){
  if(!engineReady())throw ipcError(tr('err.starting'));
@@ -48,7 +49,9 @@ function install(ids){
 }
 const handlers={
  status:()=>({...copy(status),preferences:{...prefs,ankiKey:undefined}}),
- 'setup-info':()=>{flags.setupInfoCalls++;return setupInfo();},
+ 'setup-info':()=>{if(fail.has('infohang'))return new Promise(()=>{});if(fail.has('info'))throw ipcError('engine bridge timed out');
+  // infolate: answers after 5 s, past the wizard's 4 s timeout (a plain timer: it must still arrive after a restore).
+  if(fail.has('infolate'))return new Promise(r=>setTimeout(()=>r(setupInfo()),5000));flags.setupInfoCalls++;return setupInfo();},
  'browser-import-list':()=>isMac&&state==='perms'?[{id:'c',browser:'Chrome',profile:'Default',bytes:312e6,hasSettings:true,running:false}]:[],
  'browser-import':()=>({ok:true}),
  toggle:p=>{prefs.enabled=Boolean(p.enabled);setStatus({enabled:prefs.enabled});return copy(status);},

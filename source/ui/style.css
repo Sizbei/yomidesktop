@@ -122,3 +122,5 @@ select{background:var(--field);color:var(--text);border:1px solid var(--line-str
 @media (prefers-reduced-motion:reduce){*{transition-duration:0s!important}#loading{animation:none}.spinner{animation-duration:2s}}
 .state{color:var(--text-3)}
 h2:focus{outline:none}
+/* Focused from script when the last Allow button goes (tabIndex -1, not a control). */
+.mac-perms .hint:focus{outline:none}

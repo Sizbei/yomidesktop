@@ -31,7 +31,7 @@
   <h2 data-i18n="setup.dictH"></h2>
   <p data-i18n="setup.dictP"></p>
   <ul id="dict-list" class="dict-list"></ul>
-  <p id="dict-total" class="hint"></p>
+  <p id="dict-total" class="hint" aria-live="polite"></p>
   <div id="dict-progress" class="progress-box" hidden><progress id="dict-bar"></progress><p id="dict-status" role="status"></p></div>
 </section>
 
@@ -61,5 +61,5 @@
   <p class="hint" data-i18n="setup.redo"></p>
 </section>
 
-<nav class="wizard-nav"><button id="back" class="secondary" data-i18n="setup.back"></button><button id="close-setup" class="secondary" data-i18n="setup.close"></button><span id="nav-note"></span><button id="skip" class="secondary" hidden data-i18n="setup.skip"></button><button id="next"></button></nav>
+<nav class="wizard-nav"><button id="back" class="secondary" data-i18n="setup.back"></button><button id="close-setup" class="secondary" data-i18n="setup.close"></button><span id="nav-note" role="status"></span><button id="skip" class="secondary" hidden data-i18n="setup.skip"></button><button id="next"></button></nav>
 </main></body></html>

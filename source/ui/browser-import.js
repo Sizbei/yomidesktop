@@ -11,6 +11,8 @@ window.BrowserImport={
     const mb=bytes=>Math.max(1,Math.round(bytes/1e6)).toLocaleString();
     // Re-render only on a real change: a rebuild would destroy a focused control.
     const renderKey=JSON.stringify([list,status||null,from])+document.documentElement.lang;if(box.dataset.rendered===renderKey)return;box.dataset.rendered=renderKey;
+    // The profile the user picked survives a rebuild (a language change re-renders).
+    const picked=box.querySelector('#bimport-source')?.value;
     const s=status||{};
     if(!list.length&&!['done','restored'].includes(s.state)){box.hidden=true;return;}
     const parts=[];
@@ -27,6 +29,7 @@ window.BrowserImport={
       const note=el('p',{className:'hint'});
       const button=el('button',{type:'button',className:'secondary',textContent:t('bimport.copy')});
       const update=()=>{const c=chosen();note.textContent=t(c.hasSettings?'bimport.note':'bimport.noteNoSettings',{browser:c.browser});note.classList.remove('bad');};
+      if(list.some(c=>c.id===picked))select.value=picked;
       select.onchange=update;update();
       if(s.state==='error'){note.textContent=t('bimport.err.'+(['no-space','changed','busy'].includes(s.code)?s.code:'failed'),{browser:chosen().browser});note.classList.add('bad');}
       button.onclick=async()=>{

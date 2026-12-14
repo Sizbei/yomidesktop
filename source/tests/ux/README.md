@@ -1,6 +1,6 @@
 # UI test battery
 
-104 cases (ids 1-2 and 22-123; 3-21 are retired) that run against the real `ui/` pages in a browser, with a
+132 cases (ids 1-2 and 22-151; 3-21 are retired) that run against the real `ui/` pages in a browser, with a
 fake `desktopHost` (`stub.js`) that follows `main.cjs`: the same status shape (`phase`, `phaseKey`, `phaseVars`,
 `ready`, `error`), the same command results, and IPC-style rejections. It records every command the page sends
 in `window.__commands`.
@@ -59,7 +59,11 @@ await __runLayout()              // {ctx:{w,h,state,lang,page,...}, results}
   - `anki`: `anki-test` resolves `{ok:false, message}` and pushes Anki "Not connected"; `anki-prepare` rejects
   - `dict`: every `install-dictionaries` result is `{ok:false, message}`
   - `repair`: `repair-dictionaries` rejects with `err.starting`
-- `engine=slow`: `setup-info` says `engineReady:false` for its first two calls (exercises the wizard's wait)
+  - `info` / `infohang` / `infolate` are not URL flags: cases add them to `__stub.fail` for one case and delete
+    them in `finally` (`info`: `setup-info` rejects; `infohang`: it never answers; `infolate`: it answers after
+    5 s, past the wizard's 4 s timeout)
+- `engine=slow`: `setup-info` says `engineReady:false` for its first two calls (exercises the wizard's wait),
+  and reports nothing installed until then (as `main.cjs` does)
 
 Cases that need a `fail=` or `engine=` flag run only with it; flow cases that assume a working host skip
 contexts that have one.
@@ -68,7 +72,8 @@ contexts that have one.
 
 layout 1-2, keyboard 22-33, accessibility 34-46 and 112 (keycap gradient), panel flows 47-74,
 wizard flows 75-89, copy 90-97, visual floors 98-100, persona regressions 101-111, host failures and
-states 113-120 (120 is an open app bug: a crashed panel keeps saying it is loading).
+states 113-120 (120 is an open app bug: a crashed panel keeps saying it is loading), wizard fixes 124-136,
+146, 149-151 (129 accessibility), permission focus 137-141 and 147-148, language follow 142-145.
 
 ## What the checks mean
 
@@ -88,5 +93,5 @@ python3 tests/ux/serve.py "$PWD" 8741 &
 ./node_modules/.bin/electron tests/ux/sweep/main.cjs 8741 > /tmp/ux-sweep.json && python3 tests/ux/sweep/report.py /tmp/ux-sweep.json
 ```
 
-It runs every case in every default context of `__sweep()` (about 3-4 minutes) and prints
+It runs every case in every default context of `__sweep()` (about 5-6 minutes) and prints
 the failures by context.
