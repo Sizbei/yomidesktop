@@ -49,3 +49,6 @@ header p{margin:0;font-size:12px;color:var(--text-3)}
 .step .mac-perms .bimport>summary{font-weight:600;color:var(--text);margin-top:0}
 .step #browser-import:not([hidden]){margin-top:24px}
 .nowrap{white-space:nowrap}
+#done-perm-note{margin-top:24px}
+#done-perms:not([hidden]){margin-top:8px}
+#done-perms .perm-title{display:none}

@@ -9,6 +9,8 @@ window.BrowserImport={
   render(box,{list,status,from},t,host,refresh){
     const el=(tag,props={})=>Object.assign(document.createElement(tag),props);
     const mb=bytes=>Math.max(1,Math.round(bytes/1e6)).toLocaleString();
+    // Re-render only on a real change: a rebuild would destroy a focused control.
+    const renderKey=JSON.stringify([list,status||null,from])+document.documentElement.lang;if(box.dataset.rendered===renderKey)return;box.dataset.rendered=renderKey;
     const s=status||{};
     if(!list.length&&!['done','restored'].includes(s.state)){box.hidden=true;return;}
     const parts=[];

@@ -4,6 +4,8 @@
 window.MacPermissions={
   // perms: {accessibility, screen} from the reader, or undefined on Windows.
   render(box,perms,t,host){
+    // Re-render only on a real change: a rebuild would destroy a focused Allow button.
+    const renderKey=JSON.stringify(perms||null)+document.documentElement.lang;if(box.dataset.rendered===renderKey)return;box.dataset.rendered=renderKey;
     if(!perms){box.hidden=true;return;}
     const el=(tag,props)=>Object.assign(document.createElement(tag),props);
     const row=(pane,granted)=>{

@@ -18,9 +18,9 @@
 </section>
 
 <section class="step" data-step="1" hidden>
-  <h2 data-i18n="setup.keyH"></h2>
+  <h2 id="key-heading" data-i18n="setup.keyH"></h2>
   <p data-i18n="setup.keyP"></p>
-  <div class="choices" role="radiogroup">
+  <div class="choices" role="radiogroup" aria-labelledby="key-heading">
     <label class="choice"><input type="radio" name="key" value="shift"><kbd>Shift</kbd><span data-i18n="setup.recommended"></span></label>
     <label class="choice"><input type="radio" name="key" value="ctrl"><kbd>Ctrl</kbd><span>&nbsp;</span></label>
     <label class="choice"><input type="radio" name="key" value="alt"><kbd>Alt</kbd><span data-i18n="setup.altNote"></span></label>
@@ -51,9 +51,11 @@
 </section>
 
 <section class="step" data-step="4" hidden>
-  <h2 data-i18n="setup.doneH"></h2>
+  <h2 id="done-heading" data-i18n="setup.doneH"></h2>
   <p data-i18n-html="setup.doneP1"></p>
   <p data-i18n-html="setup.doneP2"></p>
+  <p id="done-perm-note" class="bad" hidden data-i18n="setup.donePerm"></p>
+  <div id="done-perms" class="mac-perms" hidden></div>
   <label class="check big"><input type="checkbox" id="autostart" checked> <span data-i18n="setup.autostart"></span></label>
   <p class="hint" data-i18n="setup.redo"></p>
 </section>

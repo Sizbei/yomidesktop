@@ -9,23 +9,24 @@ for(const input of document.querySelectorAll('input[name="key"]')){const kbd=inp
 let t=I18N.translator('en'),language='en';
 function setLanguage(next){
   language=I18N.strings[next]?next:'en';t=I18N.translator(language);document.documentElement.lang=language;document.title=t('setup.title');
-  I18N.apply(document,t);if(isMac)document.querySelector('[data-i18n="setup.autostart"]').textContent=t('setup.autostart.mac');$('language').value=language;if(info)show(current);
+  I18N.apply(document,t);if(perms)renderPerms(perms);if(isMac)document.querySelector('[data-i18n="setup.autostart"]').textContent=t('setup.autostart.mac');$('language').value=language;$('language').setAttribute('aria-label',t('language'));if(info)show(current);
 }
 $('language').replaceChildren(...Object.entries(I18N.languages).map(([code,name])=>new Option(name,code)));
 $('language').onchange=async()=>{const next=$('language').value;await host.command('set-language',{language:next}).catch(()=>{});await loadInfo().catch(()=>{});setLanguage(next);};
 
 function show(index){
   current=index;steps.forEach((s,i)=>{s.hidden=i!==index;});
-  pills.forEach((p,i)=>{p.classList.toggle('current',i===index-1);p.classList.toggle('done',i<index-1);});
-  $('back').hidden=index===0;$('skip').hidden=index!==3;
+  pills.forEach((p,i)=>{p.classList.toggle('current',i===index-1);p.classList.toggle('done',i<index-1);if(i===index-1)p.setAttribute('aria-current','step');else p.removeAttribute('aria-current');});
+  $('back').hidden=index===0;$('skip').hidden=index!==3;ankiButtons();
   $('next').textContent=t(index===2||(index===0&&installWanted())?'setup.install':index===3?'setup.prepare':index===4?'setup.finish':'setup.next');
   if(index===0){$('install-box').hidden=!info?.install;$('installed-note').hidden=!info?.justInstalled;}
   $('nav-note').textContent='';
   if(index===2){renderDictionaries();if(info?.engineReady)loadInfo().then(()=>{if(current===2&&!busy)renderDictionaries();}).catch(()=>{});}
   if(index===4)$('final-key').textContent=keyLabel[selectedKey()]||info?.scanKeyLabel||'Shift';
-  steps[index].querySelector('input,button')?.focus();
+  // Focus the step's heading so a screen reader announces the new step and reading starts at the top.
+  const heading=steps[index].querySelector('h2');heading.tabIndex=-1;heading.focus();
 }
-function setBusy(value,note=''){busy=value;$('next').disabled=value;$('back').disabled=value;$('skip').disabled=value;$('close-setup').disabled=value;$('nav-note').textContent=note;}
+function setBusy(value,note=''){busy=value;$('next').disabled=value;$('back').disabled=value;$('skip').disabled=value;$('close-setup').disabled=value;$('nav-note').textContent=note;if(!value&&document.activeElement===document.body)$('next').focus();}
 const installWanted=()=>Boolean(info?.install)&&$('install-app').checked;
 $('install-app').onchange=()=>{$('install-desktop').disabled=!$('install-app').checked;if(current===0)show(0);};
 async function installApp(){
@@ -35,8 +36,11 @@ async function installApp(){
 }
 const selectedKey=()=>document.querySelector('input[name=key]:checked')?.value;
 
+let formFilled=false;
 async function loadInfo(){
   info=await host.command('setup-info');
+  // Fill the form once: a later reload (language change, engine wait) must keep what the user picked.
+  if(formFilled)return info;formFilled=true;
   const radio=document.querySelector(`input[name=key][value="${info.scanKey||'shift'}"]`);if(radio)radio.checked=true;
   $('anki-deck').value=info.ankiDeck||'Yomitan';$('anki-meaning').checked=info.ankiAutoMeaning;$('autostart').checked=true;
   return info;
@@ -46,12 +50,13 @@ async function waitForEngine(){
 }
 function renderDictionaries(){
   if(!info)return;
+  const unticked=new Set([...document.querySelectorAll('#dict-list input:not(:checked):not(:disabled)')].map(b=>b.value));
   $('dict-list').replaceChildren(...info.dictionaries.map(d=>{
     const li=document.createElement('li');const label=document.createElement('label');
-    const box=document.createElement('input');box.type='checkbox';box.value=d.id;box.checked=!d.installed;box.disabled=d.installed;box.dataset.id=d.id;
-    const text=document.createElement('span');text.textContent=d.title;const small=document.createElement('small');small.textContent=d.about;text.append(small);
+    const box=document.createElement('input');box.type='checkbox';box.value=d.id;box.checked=!d.installed&&!unticked.has(d.id);box.disabled=d.installed;box.dataset.id=d.id;
+    const text=document.createElement('span');const nameEl=document.createElement('span');nameEl.id='dict-name-'+d.id;nameEl.textContent=d.title;const small=document.createElement('small');small.id='dict-about-'+d.id;small.textContent=d.about;text.append(nameEl,small);
     const tag=document.createElement('span');tag.className='tag';tag.id='tag-'+d.id;tag.textContent=d.installed?t('setup.dictHave'):d.size;tag.title=d.kind;if(d.installed)tag.classList.add('ok');
-    label.append(box,text,tag);li.append(label);return li;
+    box.setAttribute('aria-labelledby',nameEl.id);box.setAttribute('aria-describedby',small.id+' '+tag.id);label.append(box,text,tag);li.append(label);return li;
   }));
   const pending=info.dictionaries.filter(d=>!d.installed).length;
   $('dict-total').textContent=t(pending?'setup.dictPick':'setup.dictAll');
@@ -71,10 +76,13 @@ async function installDictionaries(){
   }catch(e){$('dict-status').textContent=e.message;$('dict-status').className='bad';return false;}
   finally{setBusy(false);}
 }
+// Until Anki answers, Skip is the main action on the Anki step; Prepare cards only leads somewhere once it does.
+function ankiButtons(){const ready=current!==3||ankiConnected;$('next').classList.toggle('secondary',!ready);$('skip').classList.toggle('secondary',ready);}
 async function checkAnki(){
   $('anki-check-result').textContent=t('setup.checking');$('anki-check-result').className='';
-  const r=await host.command('anki-test',{server:info?.ankiServer});
-  ankiConnected=r.ok!==false;
+  // A rejected call (bad address, IPC error) is a failed check too, never a stuck "Checking…".
+  const r=await host.command('anki-test',{server:info?.ankiServer}).catch(()=>({ok:false}));
+  ankiConnected=r.ok!==false;ankiButtons();
   $('anki-check-result').textContent=t(ankiConnected?'setup.ankiOk':'setup.ankiNo');
   $('anki-check-result').className=ankiConnected?'good':'bad';return ankiConnected;
 }
@@ -113,7 +121,15 @@ let browserList=[],browserStatus;
 const renderBrowserImport=()=>BrowserImport.render($('browser-import'),{list:browserList,status:browserStatus,from:'wizard'},t,host,loadBrowserList);
 async function loadBrowserList(){browserList=await host.command('browser-import-list').catch(()=>[]);renderBrowserImport();}
 loadBrowserList();addEventListener('focus',loadBrowserList);
-host.command('status').then(s=>MacPermissions.render($('mac-perms'),s.permissions,t,host)).catch(()=>{});
-host.onStatus(s=>{MacPermissions.render($('mac-perms'),s.permissions,t,host);if(s.browserImport!==browserStatus){browserStatus=s.browserImport;renderBrowserImport();}if(s.installProgress!==undefined&&busy&&current===0){$('install-bar').value=s.installProgress;$('install-status').textContent=t('setup.installing',{pct:s.installProgress});}const p=s.setupProgress;if(p&&current===2){const part=p.part||0;$('dict-bar').value=Math.round((p.index+part)*100);$('dict-status').className='';$('dict-status').textContent=t(part<0.15?'setup.dictDownloading':'setup.dictProgress',{title:p.title,i:p.index+1,n:p.total,pct:Math.round(part*100)});}});
+// macOS: until Accessibility is on, the welcome text asks for it and the last step shows the Allow row again.
+let perms;
+function renderPerms(p){
+  perms=p;MacPermissions.render($('mac-perms'),p,t,host);
+  const missing=Boolean(p&&!p.accessibility);
+  $('done-perm-note').hidden=!missing;$('done-heading').textContent=t(missing?'setup.doneHPerm':'setup.doneH');MacPermissions.render($('done-perms'),missing?p:undefined,t,host);
+  const welcome=document.querySelector('[data-i18n-html^="setup.welcomeP2"]');if(welcome)welcome.innerHTML=t(missing?'setup.welcomeP2.mac':'setup.welcomeP2');
+}
+host.command('status').then(s=>renderPerms(s.permissions)).catch(()=>{});
+host.onStatus(s=>{renderPerms(s.permissions);if(s.browserImport!==browserStatus){browserStatus=s.browserImport;renderBrowserImport();}if(s.installProgress!==undefined&&busy&&current===0){$('install-bar').value=s.installProgress;$('install-status').textContent=t('setup.installing',{pct:s.installProgress});}const p=s.setupProgress;if(p&&current===2){const part=p.part||0;$('dict-bar').value=Math.round((p.index+part)*100);$('dict-status').className='';$('dict-status').textContent=t(part<0.15?'setup.dictDownloading':'setup.dictProgress',{title:p.title,i:p.index+1,n:p.total,pct:Math.round(part*100)});}});
 setLanguage('en');
 loadInfo().then(i=>{setLanguage(i.language);show(0);}).catch(()=>show(0));
