@@ -29,10 +29,10 @@ function hintFor(event,{ocrEnabled}={},seen=new Set()){
   else if(event?.kind==='unsupported'&&!ocrEnabled)hint={key:`noDirect:${event.source}:${event.pid}`,textKey:'hint.noDirect'};
   return hint&&!seen.has(hint.key)?hint:null;
 }
-// Spec 6 R2.4: width = length*7.5+24 in [160,420]; height 44 for one line, 64 if it wraps.
+// Spec 6 R2.4: width = length*6.4+24 (13px system font) in [160,420]; height 44 for one line, 64 if it wraps.
 // The box sits above the pointer (top = pointer.y-height-12) and 12 px to its right; if that clips
 // the top of the work area it flips below (top = pointer.y+24). Then it is clamped inside the area.
-const HINT_CHAR=7.5,HINT_PAD=24,HINT_MIN=160,HINT_MAX=420;
+const HINT_CHAR=6.4,HINT_PAD=24,HINT_MIN=160,HINT_MAX=420;
 function hintBounds(text,pointer,area){
   const length=String(text??'').length;
   const width=Math.round(clamp(length*HINT_CHAR+HINT_PAD,HINT_MIN,HINT_MAX));

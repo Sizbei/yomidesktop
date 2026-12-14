@@ -91,18 +91,18 @@ test('hintFor: once per app, once per install run',()=>{
 });
 test('hintFor: text in English and Italian',()=>{
   const en=translator('en'),it=translator('it');
-  assert.equal(en('hint.noDirect'),'Can’t read text here. Turn on OCR in the menu bar.');
+  assert.equal(en('hint.noDirect'),'Can’t read text here. Turn on Read Images (OCR) in the menu bar.');
   assert.equal(en('hint.screen'),'Allow Screen Recording in the menu bar to read images.');
-  assert.equal(en('hint.installing'),'Dictionaries are still installing');
+  assert.equal(en('hint.installing'),'Dictionaries are still installing.');
   for(const key of ['hint.noDirect','hint.screen','hint.installing']){assert.notEqual(it(key),en(key),key);assert.notEqual(it(key),key,key);}
 });
 test('hintBounds: width and height follow the text',()=>{
   const area={x:0,y:0,width:1920,height:1080},pointer={x:500,y:500};
   const it=translator('it'),longest=Math.max(...['hint.noDirect','hint.screen','hint.installing'].flatMap(k=>[it(k),translator('en')(k)]).map(s=>s.length));
   const big=core.hintBounds('x'.repeat(longest),pointer,area);
-  assert(big.width<=420);assert(longest*7.5<=2*(big.width-24),'fits on two lines');
+  assert(big.width<=420);assert(longest*6.4<=2*(big.width-24),'fits on two lines');
   const small=core.hintBounds('Hi',pointer,area);assert.equal(small.width,160);assert.equal(small.height,44);
-  assert.equal(core.hintBounds('x'.repeat(30),pointer,area).width,30*7.5+24);
+  assert.equal(core.hintBounds('x'.repeat(30),pointer,area).width,30*6.4+24);
   assert.equal(core.hintBounds('x'.repeat(80),pointer,area).height,64);
   assert.equal(core.hintBounds('x'.repeat(80),pointer,area).width,420);
 });
