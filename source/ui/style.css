@@ -31,6 +31,7 @@ section{background:var(--surface);border-radius:var(--r-card);padding:16px;margi
 /* The key choices are keycaps too: the same object as the key in the title, smaller. */
 #key-menu button{color:var(--text);background:#ffffff12;border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:var(--r-small);padding:2px 8px;font-weight:500;font-size:12px}
 #key-menu button:hover{filter:none;background:#ffffff1f}
+#key-menu button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
 #key-menu button:active{transform:translateY(1px);border-bottom-width:1px;margin-bottom:1px}
 #key-capture{color:var(--warn);margin-top:12px}
 kbd{border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:var(--r-small);padding:0 6px;font:inherit;color:var(--text)}

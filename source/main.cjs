@@ -307,7 +307,7 @@ async function handleCommand(event,name,payload={}){
       // From 0.15 on the download is done and the import writes to the database (bridge.js importUrl).
       if(Number(payload.part)>=0.15)dbBusy=true;
       setStatus({setupProgress:{...status.setupProgress,part:Math.max(0,Math.min(1,Number(payload.part)||0))}});return true;}
-    case 'status':return {...status,ocr:ocrText(),scanKeyLabel:scanKey().label,preferences:{...preferences,ankiKey:undefined},version:app.getVersion()};
+    case 'status':return {...status,ocr:ocrText(),scanKeyLabel:scanKey().label,scanKeyId:preferences.scanKey,preferences:{...preferences,ankiKey:undefined},version:app.getVersion()};
     case 'toggle':toggleEnabled(payload.enabled);return status;
     case 'ocr-toggle':preferences.ocrEnabled=Boolean(payload.enabled);savePrefs();sendOwnPids();setStatus({ocr:ocrText()});return true;
     case 'settings':openEnginePage(`chrome-extension://${extensionId}/settings.html`);return true;
@@ -364,7 +364,7 @@ async function handleCommand(event,name,payload={}){
       preferences.scanKey=next;savePrefs();sendOwnPids();
       const wanted=scanKey().yomitan;
       if(engineReady&&previous&&wanted&&previous!==wanted){const options=await bridge('options');for(const profile of options.profiles)for(const input of profile.options.scanning.inputs)if(input.include===previous)input.include=wanted;await bridge('setOptions',options);}
-      setStatus({...(engineReady?readyPhase():{}),scanKeyLabel:scanKey().label});return true;
+      setStatus({...(engineReady?readyPhase():{}),scanKeyLabel:scanKey().label,scanKeyId:preferences.scanKey});return true;
     }
     case 'install-dictionaries':{
       if(!engineReady)throw new Error(t('err.starting'));

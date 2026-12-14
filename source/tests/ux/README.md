@@ -1,6 +1,6 @@
 # UI test battery
 
-110 cases that run against the real `ui/` pages in a browser, with a fake `desktopHost`
+111 cases that run against the real `ui/` pages in a browser, with a fake `desktopHost`
 that keeps state and records every command the page sends.
 
 Start the server from `source/`:
@@ -23,4 +23,4 @@ those commands fail. Layout cases check one window size each: resize the window 
 
 Groups: layout 1-21, keyboard 22-33, accessibility 34-46, panel flows 47-74,
 wizard flows 75-89, copy 90-97, visual floors 98-100, regressions from persona
-walkthroughs 101-110.
+walkthroughs 101-111.

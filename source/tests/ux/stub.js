@@ -4,7 +4,7 @@ if(new URLSearchParams(location.search).get('mac')==='1')Object.defineProperty(n
 const q=new URLSearchParams(location.search);const state=q.get('state')||'ready';const lang=q.get('lang')||'en';
 const S=k=>I18N.strings[lang][k]??I18N.strings.en[k];
 const dicts=['Jitendex [2026-11-02]','JMnedict [2026-11-02]','KANJIDIC [2026-11-02]','BCCWJ','JPDB'].map(title=>({title}));
-const status={language:lang,scanKeyLabel:'Shift',enabled:state!=='paused',ready:!['loading','broken'].includes(state),dictionariesLoaded:state!=='loading',
+const status={language:lang,scanKeyLabel:'Shift',scanKeyId:'shift',enabled:state!=='paused',ready:!['loading','broken'].includes(state),dictionariesLoaded:state!=='loading',
  phase:state==='broken'?S('phase.failed').replace('{key}','Shift'):S('phase.ready').replace('{key}','Shift'),error:state==='broken',
  dictionaries:['loading','nodicts'].includes(state)?[]:dicts,repairable:state==='broken'?['JPDB']:[],total:state==='loading'?5:0,imported:2,
  setupProgress:state==='repairing'?{title:'JPDB',index:0,total:1,part:.4}:undefined,
@@ -20,7 +20,7 @@ const handlers={
  status:()=>status,'setup-info':()=>info,
  'browser-import-list':()=>state==='perms'?[{id:'c',browser:'Chrome',profile:'Default',bytes:312e6,hasSettings:true}]:[],
  toggle:p=>{status.enabled=p.enabled;emit();return {ok:true};},
- 'set-key':p=>{status.scanKeyLabel=p.label||({shift:'Shift',ctrl:'Control',alt:'Option'})[p.key];emit();return {ok:true};},
+ 'set-key':p=>{status.scanKeyLabel=p.label||({shift:'Shift',ctrl:'Control',alt:'Option'})[p.key];status.scanKeyId=p.key;emit();return {ok:true};},
  'set-language':p=>{status.language=p.language;info.language=p.language;emit();return {ok:true};},
  'anki-test':()=>new Promise((res,rej)=>setTimeout(()=>fail.includes('anki')?rej(new Error("Error invoking remote method 'x': Error: "+S('anki.openHint').trim())):res({ok:true}),150)),
  'anki-prepare':()=>new Promise(res=>setTimeout(()=>res({ok:true}),150)),

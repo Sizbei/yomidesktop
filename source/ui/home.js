@@ -9,6 +9,8 @@ function update(s){
   last=s;
   if(s.language&&s.language!==language){setLanguage(s.language);return;}
   if(s.scanKeyLabel)$('key-label').textContent=s.scanKeyLabel;
+  // The menu shows which key is in use (Other covers a custom key).
+  if(s.scanKeyId)for(const b of document.querySelectorAll('#key-menu button'))b.setAttribute('aria-pressed',String((b.dataset.key||'custom')===s.scanKeyId));
   $('note-close').textContent=t('note.close',{key:s.scanKeyLabel||$('key-label').textContent});
   const loaded=Boolean(s.dictionariesLoaded||s.error);
   $('loading').classList.toggle('done',loaded);for(const e of document.querySelectorAll('header,main'))e.inert=!loaded;$('loading-text').textContent=t(s.total?'loading.import':'loading');

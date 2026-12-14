@@ -128,6 +128,8 @@ add(108,'persona','home','key capture moves focus to its announced hint',async()
 add(109,'persona','home:loading','controls behind the loading screen are out of reach',()=>document.querySelector('main').inert&&document.querySelector('header').inert);
 add(110,'persona','setup','a step change focuses its heading and marks the current step',async()=>{await show(2);const ok=document.activeElement===document.querySelector('.step:not([hidden]) h2')&&document.querySelectorAll('.steps li[aria-current=step]').length===1;await show(0);return ok;});
 
+add(111,'persona','home','the key menu marks the key in use',async()=>{await click($('key-label'));await click(document.querySelector('#key-menu [data-key=shift]'));await wait(80);await click($('key-label'));const a=document.querySelector('#key-menu [data-key=shift]').getAttribute('aria-pressed');await click(document.querySelector('#key-menu [data-key=alt]'));await wait(80);await click($('key-label'));const b=document.querySelector('#key-menu [data-key=alt]').getAttribute('aria-pressed')==='true'&&document.querySelector('#key-menu [data-key=shift]').getAttribute('aria-pressed')==='false';await click(document.querySelector('#key-menu [data-key=shift]'));await wait(80);return a==='true'&&b||'pressed '+a+' '+b;});
+
 window.__UX=C;
 window.__runUX=async(ids)=>{const out=[];for(const c of C){if(ids&&!ids.includes(c.id))continue;const [w,st]=c.where.split(':');if(w!=='any'&&w!==page)continue;if(st&&st!==state)continue;if(!ids&&c.group==='layout')continue;if(state==='loading'&&!st&&['keyboard','flow','persona'].includes(c.group))continue;let r;try{r=await c.run();}catch(e){r='threw '+e.message;}out.push({id:c.id,pass:r===true,detail:r===true?'':String(r)});}return out;};
 })();
