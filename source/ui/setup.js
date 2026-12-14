@@ -9,7 +9,7 @@ for(const input of document.querySelectorAll('input[name="key"]')){const kbd=inp
 let t=I18N.translator('en'),language='en';
 function setLanguage(next){
   language=I18N.strings[next]?next:'en';t=I18N.translator(language);document.documentElement.lang=language;document.title=t('setup.title');
-  I18N.apply(document,t);$('language').value=language;if(info)show(current);
+  I18N.apply(document,t);if(isMac)document.querySelector('[data-i18n="setup.autostart"]').textContent=t('setup.autostart.mac');$('language').value=language;if(info)show(current);
 }
 $('language').replaceChildren(...Object.entries(I18N.languages).map(([code,name])=>new Option(name,code)));
 $('language').onchange=async()=>{const next=$('language').value;await host.command('set-language',{language:next}).catch(()=>{});await loadInfo().catch(()=>{});setLanguage(next);};

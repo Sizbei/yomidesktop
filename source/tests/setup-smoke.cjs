@@ -46,7 +46,7 @@ exports.run=async({bridge,data,mainWindow})=>{
   assert(page.getURL().endsWith('/ui/index.html'));assert.equal(JSON.parse(fs.readFileSync(path.join(data,'preferences.json'),'utf8')).setupDone,true);step('Fine configurazione: si apre il pannello');
   await wait(800);assert.equal(await js("document.getElementById('toggle-label').textContent"),'Attivo');await shot('panel-it.png');
   await js("(()=>{const s=document.getElementById('language');s.value='en';s.dispatchEvent(new Event('change'));})()");await wait(800);
-  assert.equal(await js("document.getElementById('toggle-label').textContent"),'On');assert.equal(await js("document.querySelector('[data-i18n=\"options\"]').textContent"),'⚙ YomiDesktop options');
+  assert.equal(await js("document.getElementById('toggle-label').textContent"),'On');assert.equal(await js("document.querySelector('[data-i18n=\"options\"]').textContent"),'All options…');
   const notes=(await bridge('options')).profiles[0].options.anki.cardFormats?.find(f=>f.fields?.Notes)?.fields.Notes.value||'';
   await call('toggle',{enabled:false});await wait(300);assert.equal(await js("document.getElementById('toggle-label').textContent"),'Paused');await shot('panel-en-paused.png');await call('toggle',{enabled:true});
   step('Pannello: cambio lingua al volo e pausa',{notes});

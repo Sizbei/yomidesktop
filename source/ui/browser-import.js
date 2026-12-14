@@ -23,7 +23,7 @@ window.BrowserImport={
       for(const c of list)select.append(new Option(t('bimport.option',{browser:c.browser,profile:c.profile,size:mb(c.bytes)}),c.id));
       const chosen=()=>list.find(c=>c.id===select.value)||list[0];
       const note=el('p',{className:'hint'});
-      const button=el('button',{type:'button',textContent:t('bimport.copy')});
+      const button=el('button',{type:'button',className:'secondary',textContent:t('bimport.copy')});
       const update=()=>{const c=chosen();note.textContent=t(c.hasSettings?'bimport.note':'bimport.noteNoSettings',{browser:c.browser});note.classList.remove('bad');};
       select.onchange=update;update();
       button.onclick=async()=>{

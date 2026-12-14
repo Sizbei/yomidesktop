@@ -1,89 +1,118 @@
-:root{font-family:system-ui,Segoe UI,sans-serif;color:#edf0f6;background:#161920;color-scheme:dark;font-size:14px}
+/* Tokens. One cool neutral ramp, one accent, status hues moved toward the palette. */
+:root{
+  --bg:#15181e;--surface:#1c2028;--raised:#232833;--field:#12151a;
+  --line:#ffffff14;--line-strong:#ffffff24;
+  --text:#e9edf3;--text-2:#a3adbd;--text-3:#8a94a6;
+  --accent:#84b7f5;--accent-ink:#11203a;--accent-soft:#84b7f51f;
+  --good:#8fd3b4;--warn:#e3c27e;--bad:#f2aa9d;
+  --r-card:12px;--r-control:8px;--r-small:6px;
+  font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);background:var(--bg);color-scheme:dark;font-size:14px;
+}
 *{box-sizing:border-box}
 body{margin:0}
-header{position:sticky;top:0;z-index:5;background:#161920;display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid #ffffff12}
-h1{font-size:19px;margin:0;letter-spacing:-.4px}
-main{padding:14px 20px 14px}
-section{border:1px solid #ffffff13;background:#1d212a;border-radius:12px;padding:12px 16px;margin-bottom:10px}
-.hero{padding:22px 22px 18px;border-radius:14px;background:linear-gradient(135deg,#232c3b,#1b222c)}
-.hero h2{display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:20px;font-weight:600;line-height:1.3;letter-spacing:-.3px}
-.hero-sub{margin:10px 0 0;color:#98a2b3;font-size:13px}
-h2{font-size:19px;line-height:1.7;letter-spacing:-.4px;margin:0}
+header{position:sticky;top:0;z-index:5;background:var(--bg);display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:16px;font-weight:600;margin:0}
+h2{font-size:20px;font-weight:600;line-height:1.25;margin:0;text-wrap:balance}
+h3{font-size:14px;font-weight:600;margin:0}
+p{color:var(--text-2);line-height:1.5;margin:8px 0 0;text-wrap:pretty}
+main{padding:20px}
+section{background:var(--surface);border-radius:var(--r-card);padding:16px;margin-bottom:12px}
+/* The hero is the page itself, not a card: the key is the one thing to learn here. */
+.hero{background:none;padding:8px 0 20px;margin-bottom:8px}
+.hero h2{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.hero-sub{margin-top:8px;font-size:13px}
 /* The scan key as a real keycap; clicking it opens the key menu. */
-.key{display:inline-flex;align-items:center;gap:8px;border:0;border-radius:8px;font:600 15px system-ui,Segoe UI,sans-serif;padding:5px 11px 6px;background:linear-gradient(#f4f6fa,#d9dee7);color:#1a1f28;box-shadow:0 2px 0 #9aa3b2,0 3px 8px #0006;cursor:pointer;transition:transform 80ms cubic-bezier(.23,1,.32,1),box-shadow 80ms cubic-bezier(.23,1,.32,1)}
-.key:hover{filter:none;transform:translateY(-1px)}
-.key:active{transform:translateY(1px);box-shadow:0 1px 0 #9aa3b2,0 1px 4px #0006}
+.key{display:inline-flex;align-items:center;gap:8px;border:0;border-radius:var(--r-control);font:600 14px system-ui,-apple-system,"Segoe UI",sans-serif;padding:4px 12px 6px;background:linear-gradient(#f4f6fa,#d9dee7);color:#1a1f28;box-shadow:0 2px 0 #9aa3b2,0 4px 8px #0006;cursor:pointer;transition:transform 80ms cubic-bezier(.23,1,.32,1),box-shadow 80ms cubic-bezier(.23,1,.32,1)}
+.key:hover{filter:none}
+.key:active{transform:translateY(2px);box-shadow:0 0 0 #9aa3b2,0 1px 4px #0006}
 .key::after{content:"";width:5px;height:5px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-2px) rotate(45deg);opacity:.55}
-#key-menu{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px;font-size:12px;color:#aab3c3}
+#key-menu{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px;font-size:12px;color:var(--text-2)}
 #key-menu[hidden]{display:none}
-#key-capture{color:#e8c37a;margin-top:10px}
-kbd{border:1px solid #9ba5b75a;border-radius:5px;padding:0 5px;font:inherit}
-p{color:#aab3c3;line-height:1.55;margin:8px 0 0}
+/* The key choices are keycaps too: the same object as the key in the title, smaller. */
+#key-menu button{color:var(--text);background:#ffffff12;border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:var(--r-small);padding:2px 8px;font-weight:500;font-size:12px}
+#key-menu button:hover{filter:none;background:#ffffff1f}
+#key-menu button:active{transform:translateY(1px);border-bottom-width:1px;margin-bottom:1px}
+#key-capture{color:var(--warn);margin-top:12px}
+kbd{border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:var(--r-small);padding:0 6px;font:inherit;color:var(--text)}
 .small{font-size:12px}
-#status{font-size:12px;color:#98dbba;margin-top:10px}
+#status{font-size:12px;color:var(--good);margin-top:12px}
 #status:empty{display:none}
-#status.error{color:#ffb5a9}
+#status.error{color:var(--bad)}
 .bimport summary{cursor:pointer;margin:0}
 .bimport[open] summary{margin-bottom:8px}
-.bimport-row{display:flex;align-items:center;gap:10px;margin:6px 0}
-.bimport-row span{flex:1;color:#edf0f6;font-size:13px}
+.bimport-row{display:flex;align-items:center;gap:12px;margin:8px 0}
+.bimport-row span{flex:1;color:var(--text);font-size:13px}
 .bimport-row select{flex:1}
-.steps-list{margin:8px 0 10px;padding-left:20px;font-size:12px;color:#c4ccda}
+.steps-list{margin:8px 0 12px;padding-left:20px;font-size:12px;color:var(--text-2)}
 .steps-list li{margin:4px 0}
-.repair{margin-top:10px;padding:10px 12px;border:1px solid #ffb5a955;border-radius:9px;background:#ffb5a90d;font-size:12px;color:#ffd7cf}
-.repair p{margin:0 0 8px}
+.repair{margin-top:12px;font-size:12px;color:var(--bad)}
+.repair p{margin:0 0 8px;color:inherit}
 .repair button[hidden]{display:none}
-.mac-perms{margin-top:18px;padding:12px 14px;border:1px solid #ffffff1a;border-radius:10px;background:#ffffff08;font-size:12px}
-.mac-perms .perm-title{margin:0 0 4px;font-weight:600;color:#edf0f6;font-size:13px}
-.perm-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid #ffffff0d}
-.perm-row:first-of-type{border-top:none}
+/* Permissions and browser import: one raised surface, never a box inside a box. */
+.mac-perms{margin-top:16px;padding:12px 16px;border-radius:var(--r-card);background:var(--raised);font-size:12px}
+section .mac-perms{margin:0;padding:0;border-radius:0;background:none}
+/* Missing permissions are the one thing to do first, so in the hero they keep their own surface. */
+.hero .mac-perms{margin-top:16px;padding:12px 16px;border-top:0;border-radius:var(--r-card);background:var(--raised)}
+section .mac-perms .bimport>summary{font-weight:400;font-size:13px;color:var(--text-2);margin-top:12px}
+section .mac-perms .bimport>summary:hover{color:var(--text)}
+.mac-perms .perm-title{margin:0 0 4px;font-weight:600;color:var(--text);font-size:13px}
+.perm-row{display:flex;align-items:center;gap:12px;padding:8px 0}
 .perm-row div{flex:1}
-.perm-row b{display:block;color:#edf0f6;font-size:13px}
-.perm-row small{color:#8d99ad;font-size:11px}
-.perm-row .perm-ok{color:#94ecc4;font-weight:600;white-space:nowrap}
-.mac-perms .hint{margin:6px 0 0}
+.perm-row b{display:block;color:var(--text);font-size:13px;font-weight:600}
+.perm-row small{color:var(--text-3);font-size:12px;line-height:1.4}
+.perm-row .perm-ok{color:var(--good);font-weight:500;white-space:nowrap}
+.mac-perms .hint{margin:4px 0 0}
 .section-title{display:flex;align-items:center;justify-content:space-between;gap:12px}
-h3{display:flex;align-items:center;gap:9px;font-size:14px;margin:0}
-.icon{width:22px;height:22px;flex:none}
-.section-title>span{font-size:11px;color:#a8b9d4}
-button{background:#84b7f5;border:1px solid transparent;border-radius:7px;color:#142236;font:600 12px system-ui,Segoe UI,sans-serif;padding:8px 12px;cursor:pointer;transition:background .15s}
-button:hover{filter:brightness(1.13)}
-button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #84b7f5;outline-offset:3px}
+.section-title>span{font-size:12px;color:var(--text-2)}
+button{background:var(--accent);border:1px solid transparent;border-radius:var(--r-control);color:var(--accent-ink);font:500 13px system-ui,-apple-system,"Segoe UI",sans-serif;padding:6px 12px;cursor:pointer;transition:background-color .15s ease-out,color .15s ease-out}
+button:hover{filter:brightness(1.08)}
+button:active{filter:brightness(.95)}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button:disabled{opacity:.55;cursor:wait}
-.secondary{color:#cbd6e7;background:#ffffff07;border-color:#ffffff1e}
-.options{display:block;width:100%;margin-bottom:10px;padding:10px;font-size:13px;color:#dce6f5;background:#24324a;border-color:#84b7f544}
-summary{font-size:12px;color:#b3c7e3;cursor:pointer;margin-top:10px}
-details[open] summary{margin-bottom:10px}
-ul{padding-left:16px;color:#abb8cc;font-size:12px;overflow-wrap:anywhere;margin:0}
-li{margin:6px 0}
+.secondary{color:var(--text);background:#ffffff0d;border-color:var(--line)}
+.secondary:hover{filter:none;background:#ffffff17}
+summary{display:flex;align-items:center;gap:8px;list-style:none;font-size:13px;color:var(--text-2);cursor:pointer;margin-top:12px;width:fit-content}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .15s ease-out;opacity:.7}
+details[open]>summary::before{transform:rotate(45deg)}
+summary:hover{color:var(--text)}
+details[open] summary{margin-bottom:8px}
+ul{list-style:none;padding-left:13px;color:var(--text-2);font-size:12px;overflow-wrap:anywhere;margin:0}
+li{margin:4px 0}
 .form{display:grid;gap:12px}
-label{font-size:12px;color:#aeb9ca}
-input:not([type=checkbox]){display:block;margin-top:6px;width:100%;padding:8px 10px;border-radius:6px;border:1px solid #ffffff20;background:#14181f;color:#edf0f6;font:14px system-ui,Segoe UI,sans-serif}
-.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:5px}
+label{font-size:12px;color:var(--text-2)}
+input:not([type=checkbox]):not([type=radio]){display:block;margin-top:4px;width:100%;padding:6px 8px;border-radius:var(--r-small);border:1px solid var(--line-strong);background:var(--field);color:var(--text);font:13px system-ui,-apple-system,"Segoe UI",sans-serif}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
 #anki-result:empty{display:none}
 #anki-result{font-size:12px;margin:0}
-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:2px 0 6px}
-.check{display:flex;align-items:center;gap:7px;font-size:12px}
-.note{font-size:11px;color:#7e8a9e;margin-top:8px}
-.promo{display:flex;align-items:center;gap:10px;width:100%;margin-top:14px;padding:7px 10px;background:transparent;border:1px solid #ffffff14;color:#9ba5b7;font-weight:500;text-align:left}
-.promo:hover{background:#ffffff08;color:#cbd6e7}
+footer{display:grid;gap:16px;padding:4px 0 8px}
+footer .actions{margin:0}
+.prefs{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px}
+.check{display:flex;align-items:center;gap:8px;font-size:12px}
+.note{font-size:12px;color:var(--text-3);margin-top:8px}
+.promo{display:flex;align-items:center;gap:12px;width:100%;margin-top:20px;padding:8px 0;background:none;border:0;border-top:1px solid var(--line);border-radius:0;color:var(--text-3);font-weight:400;text-align:left}
+.promo:hover{filter:none;color:var(--text)}
 .promo img{border-radius:50%;flex:none}
-/* Switch */
-.switch{position:relative;display:flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;color:#cfd7e4;user-select:none}
+/* Switch: on uses the accent, like a macOS switch. */
+.switch{position:relative;display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--text-2);user-select:none}
 header .switch{margin-left:auto}
 .switch input{position:absolute;opacity:0;width:1px;height:1px}
-.switch i{position:relative;width:40px;height:22px;border-radius:11px;background:#454b57;transition:background .15s}
-.switch i::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s}
-.switch input:checked+i{background:#3fae7e}
-.switch input:checked+i::after{left:21px}
-.switch input:focus-visible+i{outline:2px solid #84b7f5;outline-offset:3px}
+.switch i{position:relative;width:36px;height:20px;border-radius:10px;background:#454b57;transition:background-color .15s ease-out}
+.switch i::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0004;transition:transform .15s ease-out}
+.switch input:checked+i{background:var(--accent)}
+.switch input:checked+i::after{transform:translateX(16px)}
+.switch input:focus-visible+i{outline:2px solid var(--accent);outline-offset:2px}
 body.paused header img{filter:grayscale(1);opacity:.7}
 /* Loading screen */
-#loading{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#161920;animation:appear .2s .15s both}
-#loading.done{opacity:0;visibility:hidden;transition:opacity .25s,visibility 0s .25s}
+#loading{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:var(--bg);animation:appear .2s .15s both}
+#loading.done{opacity:0;visibility:hidden;transition:opacity .2s ease-out,visibility 0s .2s}
 #loading p{margin:0;font-size:13px}
-#loading progress{width:200px;height:5px;accent-color:#84b7f5}
-.spinner{width:22px;height:22px;border:3px solid #ffffff22;border-top-color:#84b7f5;border-radius:50%;animation:spin .8s linear infinite}
+#loading progress{width:200px;height:4px;accent-color:var(--accent)}
+.spinner{width:20px;height:20px;border:2px solid var(--line-strong);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+/* With a real progress bar the spinner says nothing more. */
+#loading:has(progress:not([hidden])) .spinner{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes appear{from{opacity:0}}
-select{background:#14181f;color:#edf0f6;border:1px solid #ffffff20;border-radius:6px;padding:4px 6px;font:12px system-ui,Segoe UI,sans-serif}
+select{background:var(--field);color:var(--text);border:1px solid var(--line-strong);border-radius:var(--r-small);padding:4px 8px;font:12px system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-reduced-motion:reduce){*{transition-duration:0s!important}#loading{animation:none}.spinner{animation-duration:2s}}
+.state{color:var(--text-3)}

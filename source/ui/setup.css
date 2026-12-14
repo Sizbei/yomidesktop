@@ -1,42 +1,51 @@
-.steps{margin:0 0 0 auto;padding:0;display:flex;gap:6px;list-style:none;counter-reset:s}
-.steps li{counter-increment:s;font-size:11px;color:#7e8a9e;padding:5px 10px;border-radius:20px;border:1px solid #ffffff12;margin:0}
-.steps li::before{content:counter(s) " · "}
-.steps li.done{color:#94ecc4;border-color:#4a9c7455}
-.steps li.current{color:#142236;background:#84b7f5;border-color:#84b7f5}
-.step{min-height:400px;padding:24px 26px}
-.step h2{margin-bottom:6px}
-.choices{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:22px}
-.choice{display:flex;flex-direction:column;align-items:center;gap:10px;padding:22px 10px;border:1px solid #ffffff1e;border-radius:12px;background:#ffffff05;cursor:pointer;text-align:center}
+/* Steps: a real sequence, so numbers stay; plain text with the current one in the accent. */
+.steps{margin:0 0 0 auto;padding:0;display:flex;gap:16px;list-style:none;counter-reset:s}
+.steps li{counter-increment:s;font-size:12px;color:var(--text-3);margin:0}
+.steps li::before{content:counter(s) "  "}
+.steps li.done{color:var(--text-2)}
+.steps li.current{color:var(--accent);font-weight:500}
+.step{min-height:400px;padding:24px}
+.step h2{margin-bottom:8px}
+.choices{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:24px}
+.choice{display:flex;flex-direction:column;align-items:center;gap:12px;padding:20px 12px;border:1px solid var(--line);border-radius:var(--r-card);cursor:pointer;text-align:center;transition:border-color .15s ease-out,background-color .15s ease-out}
+.choice:hover{border-color:var(--line-strong)}
 .choice input{position:absolute;opacity:0;pointer-events:none}
-.choice kbd{font-size:24px;padding:4px 18px}
-.choice span{font-size:11px;color:#8d99ad;min-height:15px}
-.choice:has(input:checked){border-color:#84b7f5;background:#84b7f51a;box-shadow:0 0 0 1px #84b7f5}
-.choice:has(input:focus-visible){outline:2px solid #84b7f5;outline-offset:3px}
-.dict-list{list-style:none;padding:0;margin:14px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.choice kbd{font-size:24px;padding:4px 16px}
+.choice span{font-size:12px;color:var(--text-3);min-height:16px}
+.choice:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.choice:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+/* Dictionaries: a checklist, not a grid of tiles. */
+.dict-list{list-style:none;padding:0;margin:16px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}
 .dict-list li{margin:0}
-.dict-list label{display:grid;grid-template-columns:18px 1fr auto;align-items:center;gap:9px;padding:8px 10px;height:100%;border:1px solid #ffffff12;border-radius:9px;background:#ffffff04;cursor:pointer;font-size:13px;color:#edf0f6}
-.dict-list small{display:block;color:#8d99ad;font-size:11px;margin-top:2px}
-.dict-list .tag{font-size:10px;color:#a8b9d4;background:#ffffff09;border-radius:4px;padding:2px 6px;white-space:nowrap}
-.dict-list .ok{color:#94ecc4}
-.dict-list .err{color:#ffb5a9}
-.hint{font-size:12px;color:#8d99ad;margin:10px 0 0}
+.dict-list label{display:grid;grid-template-columns:16px 1fr auto;align-items:start;gap:4px 8px;padding:8px 0;cursor:pointer;font-size:13px;color:var(--text)}
+.dict-list input{margin:2px 0 0}
+.dict-list small{display:block;color:var(--text-3);font-size:12px;margin-top:2px;line-height:1.4}
+.dict-list .tag{font-size:12px;color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.dict-list .ok{color:var(--good)}
+.dict-list .err{color:var(--bad)}
+.hint{font-size:12px;color:var(--text-3);margin:12px 0 0}
 .progress-box{margin-top:12px}
-.progress-box p{font-size:12px;margin:6px 0 0;color:#98dbba}
-.guide{padding-left:20px;margin:16px 0 18px;color:#c4ccda;font-size:13px}
-.guide li{margin:12px 0;line-height:1.7}
-code{background:#ffffff10;border-radius:5px;padding:2px 7px;font-size:13px;color:#edf0f6;user-select:all}
-button.link{background:none;border:none;color:#84b7f5;padding:0 4px;text-decoration:underline;font-weight:600}
-#anki-check-result{font-size:12px;margin-left:6px}
-.good{color:#94ecc4}
-.bad{color:#ffb5a9}
-.check.big{font-size:13px;margin-top:22px}
-.install-box{margin-top:22px;padding:4px 16px 14px;border:1px solid #ffffff1a;border-radius:10px;background:#ffffff08}
-.install-box .check.big{margin-top:12px;font-weight:600}
-.install-box .hint{margin:4px 0 10px 24px}
+.progress-box p{font-size:12px;margin:4px 0 0;color:var(--text-2)}
+.guide{padding-left:20px;margin:16px 0 20px;color:var(--text-2);font-size:13px}
+.guide li{margin:12px 0;line-height:1.6}
+code{background:#ffffff10;border-radius:var(--r-small);padding:2px 8px;font-size:13px;color:var(--text);user-select:all}
+button.link{background:none;border:none;color:var(--accent);padding:0 4px;text-decoration:underline;text-underline-offset:2px;font-weight:500}
+#anki-check-result{font-size:12px;margin-left:8px}
+.good{color:var(--good)}
+.bad{color:var(--bad)}
+.check.big{font-size:13px;margin-top:24px}
+.install-box{margin-top:24px;padding:4px 16px 16px;border-radius:var(--r-card);background:var(--raised)}
+.install-box .check.big{margin-top:12px;font-weight:500}
+.install-box .hint{margin:4px 0 12px 24px}
 .install-box progress{width:100%}
-.wizard-nav{display:flex;align-items:center;gap:10px}
-.wizard-nav #nav-note{margin-right:auto;font-size:11px;color:#8d99ad}
-.wizard-nav #next{padding:10px 22px;font-size:13px}
+.wizard-nav{display:flex;align-items:center;gap:8px}
+.wizard-nav #nav-note{margin-right:auto;font-size:12px;color:var(--text-3)}
+.wizard-nav #next{padding:8px 20px}
 @media (max-width:620px){.steps{display:none}.choices,.dict-list{grid-template-columns:1fr}}
-.step p kbd{font-size:14px;padding:0 7px;border-bottom-width:2px}
-.language{display:flex;align-items:center;gap:6px;margin-left:12px;font-size:12px}
+.step p kbd{font-size:14px;padding:0 8px}
+.language{display:flex;align-items:center;margin-left:16px}
+header p{margin:0;font-size:12px;color:var(--text-3)}
+#browser-import:not([hidden])+#mac-perms{margin-top:24px}
+.step .mac-perms .bimport>summary{font-weight:600;color:var(--text);margin-top:0}
+.step #browser-import:not([hidden]){margin-top:24px}
+.nowrap{white-space:nowrap}

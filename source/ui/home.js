@@ -16,8 +16,9 @@ function update(s){
   // The ready message is already the big title: the status line only shows problems or news.
   $('status').textContent=s.error||!s.ready?s.phase:'';$('status').classList.toggle('error',Boolean(s.error));
   $('toggle').checked=Boolean(s.enabled);$('toggle-label').textContent=t(s.enabled?'on':'paused');document.body.classList.toggle('paused',!s.enabled);
-  $('dictionary-count').textContent=s.dictionaries.length||'—';
-  $('dict-description').textContent=s.dictionaries.length?t('dict.count',{n:s.dictionaries.length}):t(s.dictionariesLoaded?'dict.none':'dict.loading');
+  // The count sits in the section title; the line below only speaks when there is nothing to count.
+  $('dictionary-count').textContent=s.dictionaries.length?t('dict.count',{n:s.dictionaries.length}):'';
+  $('dict-description').textContent=s.dictionaries.length?'':t(s.dictionariesLoaded?'dict.none':'dict.loading');$('dict-description').hidden=Boolean(s.dictionaries.length);
   // A dictionary whose import was interrupted is listed but empty: offer to install it again.
   const broken=s.repairable||[];
   $('dict-repair').hidden=!broken.length&&!s.setupProgress;
@@ -27,7 +28,7 @@ function update(s){
   // macOS: the panel shows while a permission is missing.
   const perms=s.permissions;MacPermissions.render($('mac-perms'),perms&&(!perms.accessibility||!perms.screen)?perms:undefined,t,host);
   if(s.browserImport!==browserStatus){browserStatus=s.browserImport;renderBrowserImport();}
-  $('anki-state').textContent=s.anki;$('ocr-state').textContent=s.ocr||t('ocr.preparing');
+  $('anki-state').textContent=s.anki;$('ocr-state').textContent=s.ocr||t('ocr.preparing');$('ocr-state').hidden=s.ocr===t('ocr.ready');
 }
 $('language').replaceChildren(...Object.entries(I18N.languages).map(([code,name])=>new Option(name,code)));
 setLanguage('en');

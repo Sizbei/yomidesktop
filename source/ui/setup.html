@@ -1,9 +1,8 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:"><title>YomiDesktop</title><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="setup.css"><script defer src="i18n.js"></script><script defer src="permissions.js"></script><script defer src="browser-import.js"></script><script defer src="setup.js"></script></head><body>
-<header><img src="../extension/images/icon64.png" width="44" height="44" alt=""><div><h1>YomiDesktop</h1><p data-i18n="setup.sub"></p></div><ol class="steps"><li data-i18n="setup.s1"></li><li data-i18n="setup.s2"></li><li data-i18n="setup.s3"></li><li data-i18n="setup.s4"></li></ol><label class="language">🌐 <select id="language" aria-label="Language"></select></label></header>
+<header><img src="../extension/images/icon64.png" width="44" height="44" alt=""><div><h1>YomiDesktop</h1><p data-i18n="setup.sub"></p></div><ol class="steps"><li data-i18n="setup.s1"></li><li data-i18n="setup.s2"></li><li data-i18n="setup.s3"></li><li data-i18n="setup.s4"></li></ol><label class="language"><select id="language" aria-label="Language"></select></label></header>
 <main>
 
 <section class="step" data-step="0">
-  <p class="eyebrow" data-i18n="setup.welcome"></p>
   <h2 data-i18n="setup.welcomeH"></h2>
   <p data-i18n="setup.welcomeP1"></p>
   <p data-i18n-html="setup.welcomeP2"></p>
@@ -19,7 +18,6 @@
 </section>
 
 <section class="step" data-step="1" hidden>
-  <p class="eyebrow" data-i18n="setup.keyE"></p>
   <h2 data-i18n="setup.keyH"></h2>
   <p data-i18n="setup.keyP"></p>
   <div class="choices" role="radiogroup">
@@ -30,7 +28,6 @@
 </section>
 
 <section class="step" data-step="2" hidden>
-  <p class="eyebrow" data-i18n="setup.dictE"></p>
   <h2 data-i18n="setup.dictH"></h2>
   <p data-i18n="setup.dictP"></p>
   <ul id="dict-list" class="dict-list"></ul>
@@ -39,12 +36,11 @@
 </section>
 
 <section class="step" data-step="3" hidden>
-  <p class="eyebrow" data-i18n="setup.ankiE"></p>
   <h2 data-i18n="setup.ankiH"></h2>
   <p data-i18n="setup.ankiP"></p>
   <ol class="guide">
     <li><span data-i18n-html="setup.anki1"></span> <button class="link" data-link="anki" data-i18n="setup.ankiDownload"></button></li>
-    <li><span data-i18n-html="setup.anki2"></span> <code>2055492159</code> <button class="link" id="copy-code" data-i18n="setup.copy"></button><br><span data-i18n="setup.anki2b"></span></li>
+    <li><span data-i18n-html="setup.anki2"></span> <span class="nowrap"><code>2055492159</code> <button class="link" id="copy-code" data-i18n="setup.copy"></button></span><br><span data-i18n="setup.anki2b"></span></li>
     <li><span data-i18n-html="setup.anki3"></span> <button id="anki-check" class="secondary" data-i18n="setup.check"></button> <span id="anki-check-result" role="status"></span></li>
   </ol>
   <div class="form">
@@ -55,7 +51,6 @@
 </section>
 
 <section class="step" data-step="4" hidden>
-  <p class="eyebrow" data-i18n="setup.doneE"></p>
   <h2 data-i18n="setup.doneH"></h2>
   <p data-i18n-html="setup.doneP1"></p>
   <p data-i18n-html="setup.doneP2"></p>
