@@ -29,22 +29,10 @@ function hintFor(event,{ocrEnabled}={},seen=new Set()){
   else if(event?.kind==='unsupported'&&!ocrEnabled)hint={key:`noDirect:${event.source}:${event.pid}`,textKey:'hint.noDirect'};
   return hint&&!seen.has(hint.key)?hint:null;
 }
-// Deprecated (F3): kept until main.cjs calls hintPlace; remove it then.
-// Spec 6 R2.4: width = length*6.4+24 (13px system font) in [160,420]; height 44 for one line, 64 if it wraps.
-// The box sits above the pointer (top = pointer.y-height-12) and 12 px to its right; if that clips
-// the top of the work area it flips below (top = pointer.y+24). Then it is clamped inside the area.
-const HINT_CHAR=6.4,HINT_PAD=24,HINT_MIN=160,HINT_MAX=420;
-function hintBounds(text,pointer,area){
-  const length=String(text??'').length;
-  const width=Math.round(clamp(length*HINT_CHAR+HINT_PAD,HINT_MIN,HINT_MAX));
-  const height=length*HINT_CHAR<=width-HINT_PAD?44:64;
-  let y=pointer.y-height-12;
-  if(y<area.y)y=pointer.y+24;
-  return {x:Math.round(clamp(pointer.x+12,area.x,area.x+area.width-width)),y:Math.round(clamp(y,area.y,area.y+area.height-height)),width,height};
-}
+const HINT_MAX=420;
 // F3: the hint box from the popup's measurement of its text ({width,height} in px, padding included).
 // Width is capped at 420 and both sides at the work area; a missing or broken measurement uses 420x64.
-// Placement as hintBounds: 12 px right of the pointer, above it with a 12 px gap, below it (pointer.y+24) at the top.
+// Placement: 12 px right of the pointer, above it with a 12 px gap, below it (pointer.y+24) at the top.
 function hintPlace(size,pointer,area){
   const valid=Number.isFinite(size?.width)&&size.width>0&&Number.isFinite(size?.height)&&size.height>0;
   const width=Math.min(valid?Math.ceil(size.width):HINT_MAX,HINT_MAX,area.width),height=Math.min(valid?Math.ceil(size.height):64,area.height);
@@ -111,4 +99,4 @@ function trayModel(input,t){
   ];
   return {tooltip:state,items};
 }
-module.exports={clamp,placePopup,validateSource,contained,localAnkiUrl,safeInside,hintFor,hintBounds,hintPlace,screenProbeWanted,screenGrantStep,nativeLifecycle,trayInput,trayModel};
+module.exports={clamp,placePopup,validateSource,contained,localAnkiUrl,safeInside,hintFor,hintPlace,screenProbeWanted,screenGrantStep,nativeLifecycle,trayInput,trayModel};

@@ -2,7 +2,7 @@
 'use strict';
 const {app,BrowserWindow,session,ipcMain,screen,Tray,Menu,nativeImage,dialog,shell,globalShortcut}=require('electron');
 const fs=require('node:fs');const fsp=fs.promises;const path=require('node:path');const crypto=require('node:crypto');const {spawn,execFile}=require('node:child_process');const readline=require('node:readline');
-const {placePopup,validateSource,contained,localAnkiUrl,safeInside,hintFor,hintBounds,trayModel}=require('./core.cjs');
+const {placePopup,validateSource,contained,localAnkiUrl,safeInside,hintFor,hintPlace,screenProbeWanted,screenGrantStep,nativeLifecycle,trayInput,trayModel}=require('./core.cjs');
 const anki=require('./anki.cjs');
 const {suggestedDictionaries,installedIds,emptyDictionaries,repairableDictionaries,ankiLinks}=require('./setup.cjs');
 const {PopupSession}=require('./popup-session.cjs');
@@ -38,6 +38,8 @@ let mainWindow,engine,popup,tray,native,extensionId,shuttingDown=false,engineRea
 let status={language:preferences.language,enabled:preferences.enabled,ocrEnabled:preferences.ocrEnabled,dictionaries:[],native:false,vlc:'',ankiKey:null,imported:0,total:0};
 let popupSize={width:400,height:250},scanLength=16,contextExtent=200,requestId=0,lastQueryKey='',lastCursor={x:0,y:0};
 let nativeBusySince=0,watchdog,permissionPoll,vlcBridge,lastSourcePid=0,lastSourceWindow=0,lastUnsupported='';
+// macOS: the Screen Recording re-check (F1), helpers that never start (F4) and debug-only fake permissions for the menu (F12).
+let screenChecking=false,screenRestartArmed=true,hintPending=0,failedSpawns=0,nativeFailed=false,startupFailed=false,fakePerms=null;
 const ownerRequests=new Map();
 Object.assign(status,phase('phase.start'),{anki:ankiText()});
 const popupSession=new PopupSession({visible:()=>popupVisible(),bounds:()=>popup.getBounds(),close:()=>hidePopup()});
@@ -57,7 +59,7 @@ function showPage(page){const [width,height]=page==='setup.html'?[680,730]:[460,
 function createMain(){
   mainWindow=new BrowserWindow(windowOptions({width:460,height:830,minWidth:400,minHeight:480,title:'YomiDesktop',autoHideMenuBar:true}));safeWeb(mainWindow);
   // macOS: coming back from System Settings, look again at the permissions (no polling).
-  if(isMac)mainWindow.on('focus',()=>{if(native?.stdin?.writable)native.stdin.write(JSON.stringify({checkPermissions:true})+'\n');});
+  if(isMac)mainWindow.on('focus',()=>{if(native?.stdin?.writable)native.stdin.write(JSON.stringify({checkPermissions:true})+'\n');checkScreenGrant();});
   showPage(preferences.setupDone?'index.html':'setup.html');
   mainWindow.on('close',e=>{if(!shuttingDown&&!testMode){e.preventDefault();mainWindow.hide();}});
   mainWindow.webContents.on('did-finish-load',()=>mainWindow.webContents.send('desktop:status',status));
@@ -73,7 +75,7 @@ let lastTrayJson='';
 const trayActions={'allow-accessibility':()=>requestPermission('accessibility'),'allow-screen':()=>requestPermission('screen'),pause:()=>toggleEnabled(!preferences.enabled),ocr:()=>setOcr(!preferences.ocrEnabled),login:()=>setStartAtLogin(!preferences.startAtLogin),settings:showMain,quit:()=>app.quit()};
 const trayItem=({id,...item})=>trayActions[id]?{...item,click:()=>Promise.resolve().then(trayActions[id]).catch(e=>log('tray-error',errorMessage(e)))}:item;
 function refreshTray(){
-  if(isMac){const model=trayModel({enabled:preferences.enabled,accessibility:status.permissions?.accessibility,screenRecording:status.permissions?.screen,ocrEnabled:preferences.ocrEnabled,installing:Boolean(dbBusy||status.setupProgress),startAtLogin:preferences.startAtLogin,keyLabel:scanKey().label},t),json=JSON.stringify(model);
+  if(isMac){const model=trayModel(trayInput({preferences,status,engineReady,dbBusy,startupFailed,nativeFailed,fakePerms,keyLabel:scanKey().label}),t),json=JSON.stringify(model);
     if(json===lastTrayJson)return;lastTrayJson=json;tray.setImage(preferences.enabled?trayIcons.on:trayIcons.off);tray.setToolTip(model.tooltip);tray.setContextMenu(Menu.buildFromTemplate(model.items.map(trayItem)));return;}
   tray.setImage(preferences.enabled?trayIcons.on:trayIcons.off);
   tray.setToolTip(preferences.enabled?t('tray.tip',{key:scanKey().label}):t('tray.paused'));
@@ -102,7 +104,7 @@ function createTray(){
   if(isMac)trayIcons=macTrayIcons();
   else{const icon=nativeImage.createFromPath(path.join(__dirname,'extension','images','icon32.png'));trayIcons={on:icon,off:grayIcon(icon)};}
   const on=trayIcons.on;
-  tray=new Tray(preferences.enabled?on:trayIcons.off);tray.on('double-click',showMain);refreshTray();
+  tray=new Tray(preferences.enabled?on:trayIcons.off);tray.on('double-click',showMain);if(isMac)tray.on('click',checkScreenGrant);refreshTray();
 }
 function openEnginePage(url){const w=new BrowserWindow(windowOptions({width:1000,height:780,title:t('window.options'),autoHideMenuBar:true}));safeWeb(w);w.on('page-title-updated',e=>e.preventDefault());w.loadURL(url).then(()=>w.show());w.webContents.on('did-finish-load',sendOwnPids);}
 async function waitFor(w,expression,timeout=20000){const end=Date.now()+timeout;while(Date.now()<end){if(await w.webContents.executeJavaScript(expression).catch(()=>false))return;await new Promise(r=>setTimeout(r,100));}throw new Error(t('err.engine'));}
@@ -200,11 +202,13 @@ function parkPopup(){if(isMac){popup.hide();return;}const b=popup.getBounds();po
 function hidePopup(){const hinted=hintOpen||popupSession.hintShowing;popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&(popupOpen||hinted)){popupOpen=false;parkPopup();}hintOpen=false;vlcBridge?.release();}
 function offerHint(event,pointer){if(!isMac||!popupReady)return;const hint=hintFor(event,{ocrEnabled:preferences.ocrEnabled},hintsSeen);if(!hint)return;hintsSeen.add(hint.key);showHint(t(hint.textKey),pointer);}
 async function showHint(text,pointer){
-  let id=-1;
-  try{hidePopup();id=requestId;popup.setMinimumSize(1,1);popup.setBounds(hintBounds(text,pointer,screen.getDisplayNearestPoint(pointer).workArea));
-    await popup.webContents.executeJavaScript(`window.yomiDesktop.hint(${JSON.stringify(text)})`);if(id!==requestId)return;
+  let id=-1,pending=false;
+  // The popup measures the text first; the window takes that size only if no newer press or hint came meanwhile.
+  try{hidePopup();id=requestId;hintPending++;pending=true;
+    const size=await popup.webContents.executeJavaScript(`window.yomiDesktop.hint(${JSON.stringify(text)})`);hintPending--;pending=false;if(id!==requestId)return;
+    popup.setMinimumSize(1,1);popup.setBounds(hintPlace(size,pointer,screen.getDisplayNearestPoint(pointer).workArea));
     popup.showInactive();popup.moveTop();hintOpen=true;popupSession.hint(Math.min(4500,Math.max(2500,1500+60*text.length)));
-  }catch(e){log('hint-error',errorMessage(e));if(id===-1||id===requestId)hidePopup();}
+  }catch(e){if(pending)hintPending--;log('hint-error',errorMessage(e));if(id===-1||id===requestId)hidePopup();}
 }
 const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
 // True while a dictionary is deleted or written: the database is locked and lookups would wait for minutes.
@@ -225,6 +229,9 @@ async function lookup(raw){
   if(key===lastQueryKey){if(popupVisible()){popupSession.begin(pointer,anchor,source.nativeGesture!==undefined);popupSession.shown(anchor);popup.moveTop();}else debugLog('lookup-skip','same text, lookup in flight');return;}
   popupSession.begin(pointer,anchor,source.nativeGesture!==undefined);
   const id=++requestId;lastQueryKey=key;const started=Date.now();
+  // A hint in the window goes away now, and on macOS a hidden window takes the popup's place and size before it renders (no old results in a hint-sized box).
+  if(hintOpen){parkPopup();hintOpen=false;popupSession.clearHint();}
+  if(isMac&&!popup.isVisible()){const area0=screen.getDisplayNearestPoint(pointer).workArea;popup.setMinimumSize(280,180);popup.setBounds(placePopup(anchor,popupSize,area0));}
   try{
     // A lookup that never answers (database locked by an import from the options page, a stuck renderer) gives up
     // instead of leaving the press pending; hidePopup() in the catch also drops its late answer (requestId++).
@@ -247,15 +254,27 @@ async function lookup(raw){
     vlcBridge?.hold(source);
   }catch(e){if(id!==requestId)return;hidePopup();log('lookup-error',errorMessage(e));setStatus(phase('phase.failed',{key:scanKey().label}));}
 }
+// macOS (F1): while OCR waits for Screen Recording, a separate helper run reports the current grant; the running helper
+// only sees a new grant after a restart (once per grant, never while a popup or hint is in use).
+function checkScreenGrant(){
+  if(!screenProbeWanted({isMac,ocrEnabled:preferences.ocrEnabled,hasNative:Boolean(native),nativeReady:Boolean(status.native),screen:status.permissions?.screen,checking:screenChecking,shuttingDown}))return;
+  screenChecking=true;const child=native;
+  execFile(path.join(__dirname,'native','TextProbe-mac'),['--status'],{timeout:3000},(error,out)=>{screenChecking=false;
+    const step=screenGrantStep({armed:screenRestartArmed,sameChild:native===child,nativeReady:Boolean(status.native),screen:status.permissions?.screen,ocrEnabled:preferences.ocrEnabled,shuttingDown,busy:Boolean(popupVisible()||hintOpen||hintPending||popupSession.active)},{error,out});
+    screenRestartArmed=step.armed;if(step.restart&&native===child){log('screen-granted','helper restart');helperProcess.killChild(child);}});
+}
+// F4/F7: the helper's lifecycle decisions come from nativeLifecycle; the flags change before setStatus (the menu skips unchanged menus).
+function nativeEvent(event){const next=nativeLifecycle({failedSpawns,nativeFailed,isMac,shuttingDown},event);failedSpawns=next.failedSpawns;nativeFailed=next.nativeFailed;return next;}
 function startNative(){
   if(shuttingDown)return;
-  native=spawn(path.join(__dirname,'native',isMac?'TextProbe-mac':'TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});native.stdin.on('error',e=>log('native-stdin-error',errorMessage(e)));sendOwnPids();
-  native.on('error',e=>{log('native-error',errorMessage(e));setStatus({native:false,...phase('phase.noReader')});});
+  let sawReady=false;
+  const child=native=spawn(path.join(__dirname,'native',isMac?'TextProbe-mac':'TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});native.stdin.on('error',e=>log('native-stdin-error',errorMessage(e)));sendOwnPids();
+  native.on('error',e=>{log('native-error',errorMessage(e));const step=nativeEvent({kind:'error',pidDefined:child.pid!==undefined});if(step.phaseKey)setStatus({native:false,...phase(step.phaseKey)});});
   native.stderr.on('data',d=>{if(process.env.YOMIDESKTOP_DEBUG)for(const line of String(d).trim().split('\n'))log('native-debug',line);});
   const lines=readline.createInterface({input:native.stdout});
   lines.on('line',line=>{let event;try{event=JSON.parse(line);}catch{return;}
     switch(event.kind){
-      case 'ready':popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();break;
+      case 'ready':sawReady=true;nativeEvent({kind:'ready'});popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();break;
       case 'shortcut-hook':log('shortcut-hook',event.ok?'ready':'polling-fallback');break;
       case 'ocr-ready':status.ocrAvailable=Boolean(event.available);setStatus({ocr:ocrText()});log('ocr-ready',event.available?'ja':'unavailable');break;
       case 'shift-down':popupSession.shiftDown(event.gesture);debugLog('key-down',`gesture ${event.gesture} closes ${popupSession.suppressed===event.gesture}`);break;
@@ -292,7 +311,7 @@ function startNative(){
       case 'raise-app':log('raise-anki',event.result);break;
     }
   });
-  native.on('exit',()=>{hidePopup();setStatus({native:false});if(!shuttingDown){log('native-restart');setTimeout(startNative,1000);}});
+  native.on('exit',()=>{nativeBusySince=0;const step=nativeEvent({kind:'exit',sawReady});hidePopup();setStatus({native:false,...(step.phaseKey?phase(step.phaseKey):{})});if(step.restart){log('native-restart');setTimeout(startNative,1000);}else if(step.phaseKey)log('native-gave-up',`${failedSpawns} starts without ready`);});
 }
 // Setup wizard and repair: download and import suggested dictionaries, one at a time. Two imports of the same
 // dictionary running together both write it (it then shows twice), so a request made while one runs gets its result.
@@ -315,7 +334,7 @@ async function runInstall(ids){
     catch(e){results.push({id:d.id,ok:false,message:errorMessage(e)});log('setup-dictionary-error',d.title+' '+errorMessage(e));}
   }
   try{setStatus({setupProgress:null,dictionaries:await bridge('dictionaries'),dictionariesLoaded:true});}
-  finally{hintsSeen.delete('installing');if(status.phaseKey==='phase.installing')setStatus(readyPhase());}
+  finally{hintsSeen.delete('installing');if(status.setupProgress)setStatus({setupProgress:null});if(status.phaseKey==='phase.installing')setStatus(readyPhase());}
   return results;
 }
 async function handleCommand(event,name,payload={}){
@@ -456,12 +475,15 @@ if(!gotLock){app.quit();}
 else{
   app.on('second-instance',()=>mainWindow?.show());
   // Debug only (YOMIDESKTOP_DEBUG=1): write "scan X Y" or "hide" to <data>/debug-command to drive the app without focus changes.
-  if(process.env.YOMIDESKTOP_DEBUG)fs.watch(data,(_t,name)=>{if(name!=='debug-command')return;let cmd='';try{cmd=fs.readFileSync(path.join(data,name),'utf8').trim();fs.unlinkSync(path.join(data,name));}catch{return;}
+  // Also "perms <ax 0|1> <screen 0|1>" / "perms real" (the menu only) and "hint [i18n key]" (at the pointer).
+  if(process.env.YOMIDESKTOP_DEBUG)fs.watch(data,(_t,name)=>{if(name!=='debug-command')return;let cmd='';try{cmd=fs.readFileSync(path.join(data,name),'utf8').trim();if(!cmd)return;fs.unlinkSync(path.join(data,name));}catch{return;}
     const [verb,x,y]=cmd.split(/\s+/);debugLog('debug-command',cmd);
     if(verb==='dicts')Promise.all([bridge('dictionaries'),bridge('options')]).then(([info,o])=>{const p=o.profiles[o.profileCurrent].options;debugLog('debug-dicts',JSON.stringify({installed:info.map(d=>({title:d.title,counts:d.counts?.terms?.total})),profile:p.dictionaries.map(d=>({name:d.name,enabled:d.enabled}))}));}).catch(e=>debugLog('debug-dicts',errorMessage(e)));
     if(verb==='probe')native?.stdin?.write(JSON.stringify({debugProbe:{pid:Number(x),text:y}})+'\n');
     if(verb==='counts')bridge('counts').then(c=>debugLog('debug-counts',JSON.stringify(c))).catch(e=>debugLog('debug-counts',errorMessage(e)));
     if(verb==='terms')bridge('terms',x||'').then(r=>debugLog('debug-terms',JSON.stringify((r?.dictionaryEntries||[]).slice(0,4).map(e=>[e.headwords?.[0]?.term,e.dictionaryEntries?.length??e.definitions?.length]))+' len '+r?.originalTextLength)).catch(e=>debugLog('debug-terms',errorMessage(e)));
+    if(verb==='perms'){fakePerms=x==='real'?null:{accessibility:x==='1',screen:y==='1'};if(tray)refreshTray();}
+    if(verb==='hint'&&popupReady)showHint(t(x||'hint.screen'),screen.getCursorScreenPoint());
     if(verb==='hide')hidePopup();else if(verb==='scan')native?.stdin?.write(JSON.stringify({debugScan:{x:Number(x),y:Number(y)}})+'\n');});
   ipcMain.handle('desktop:command',handleCommand);
   ipcMain.on('desktop:close-popup',e=>{if(popup?.webContents===e.sender)hidePopup();});
@@ -484,8 +506,8 @@ else{
       if(!isMac){const {VlcBridge}=require('./vlc.cjs');vlcBridge=new VlcBridge({root,data,source:__dirname,createWindow:(opts)=>{const w=new BrowserWindow(windowOptions(opts));safeWeb(w);return w;},attachOwner:(w,target)=>new Promise(resolve=>{if(!native?.stdin?.writable){resolve(false);return;}const hwnd=Number(w.getNativeWindowHandle().readBigUInt64LE(0)),key=String(hwnd);ownerRequests.set(key,resolve);sendOwnPids();native.stdin.write(JSON.stringify({ownerWindow:hwnd,owner:target.hwnd})+'\n');setTimeout(()=>{if(ownerRequests.delete(key))resolve(false);},1500);}),setStatus,lookup,hidePopup,screen,dialog,log});await vlcBridge.start();}
       startNative();log('application-ready');
       // macOS (spec 6 R3.4): look at the permissions every minute, without the Screen Recording probe (it can bring back the system notice).
-      if(isMac)permissionPoll=setInterval(()=>{if(native?.stdin?.writable)native.stdin.write(JSON.stringify({checkPermissions:true,probeScreen:false})+'\n');},60000);
+      if(isMac)permissionPoll=setInterval(()=>{if(native?.stdin?.writable)native.stdin.write(JSON.stringify({checkPermissions:true,probeScreen:false})+'\n');checkScreenGrant();},60000);
       watchdog=setInterval(()=>{if(nativeBusySince&&Date.now()-nativeBusySince>7000){log('provider-timeout');nativeBusySince=0;if(isMac)helperProcess.killChild(native);else native?.kill();}},1000);
-    }catch(e){log('startup-error',e.stack||errorMessage(e));setStatus({phase:errorMessage(e),phaseKey:null,ready:false,error:true});if(testMode){fs.writeFileSync(path.join(data,'self-test-error.txt'),e.stack||String(e));app.exit(1);}else mainWindow.show();}
+    }catch(e){log('startup-error',e.stack||errorMessage(e));startupFailed=true;setStatus({phase:errorMessage(e),phaseKey:null,ready:false,error:true});if(testMode){fs.writeFileSync(path.join(data,'self-test-error.txt'),e.stack||String(e));app.exit(1);}else mainWindow.show();}
   });
 }
