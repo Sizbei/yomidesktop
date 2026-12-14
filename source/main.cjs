@@ -64,10 +64,12 @@ function createMain(){
   if((!(process.argv.includes('--background')||openedAtLogin)||!preferences.setupDone)&&!testMode)mainWindow.show();
 }
 let trayIcons;
+// Without a Dock icon (LSUIElement) showing a window does not bring the app forward by itself.
+const showMain=()=>{mainWindow.show();if(isMac)app.focus({steal:true});};
 function refreshTray(){
   tray.setImage(preferences.enabled?trayIcons.on:trayIcons.off);
   tray.setToolTip(preferences.enabled?t('tray.tip',{key:scanKey().label}):t('tray.paused'));
-  tray.setContextMenu(Menu.buildFromTemplate([{label:t('tray.open'),click:()=>mainWindow.show()},{label:t(preferences.enabled?'tray.off':'tray.on'),click:()=>toggleEnabled(!preferences.enabled)},{type:'separator'},{label:t('tray.quit'),click:()=>app.quit()}]));
+  tray.setContextMenu(Menu.buildFromTemplate([{label:t('tray.open'),click:showMain},{label:t(preferences.enabled?'tray.off':'tray.on'),click:()=>toggleEnabled(!preferences.enabled)},{type:'separator'},{label:t('tray.quit'),click:()=>app.quit()}]));
 }
 // Paused: the tray icon turns black and white.
 function grayIcon(image){
@@ -76,9 +78,18 @@ function grayIcon(image){
   return nativeImage.createFromBitmap(pixels,size);
 }
 function toggleEnabled(value){preferences.enabled=Boolean(value);savePrefs();if(native?.stdin.writable)native.stdin.write(JSON.stringify({enabled:preferences.enabled})+'\n');setStatus({enabled:preferences.enabled});if(!value)hidePopup();}
+// macOS menu bar: a black and white template image (macOS draws it light or dark); paused, it is faded.
+function macTrayIcons(){
+  const on=nativeImage.createFromPath(path.join(__dirname,'ui','trayTemplate.png'));on.setTemplateImage(true);
+  const pixels=Buffer.from(on.toBitmap({scaleFactor:2}));for(let i=3;i<pixels.length;i+=4)pixels[i]=Math.round(pixels[i]*.35);
+  const off=nativeImage.createFromBitmap(pixels,{width:on.getSize().width*2,height:on.getSize().height*2,scaleFactor:2});off.setTemplateImage(true);
+  return {on,off};
+}
 function createTray(){
-  const icon=nativeImage.createFromPath(path.join(__dirname,'extension','images','icon32.png'));const on=isMac?icon.resize({width:18,height:18}):icon;trayIcons={on,off:grayIcon(on)};
-  tray=new Tray(preferences.enabled?on:trayIcons.off);tray.on('double-click',()=>mainWindow.show());refreshTray();
+  if(isMac)trayIcons=macTrayIcons();
+  else{const icon=nativeImage.createFromPath(path.join(__dirname,'extension','images','icon32.png'));trayIcons={on:icon,off:grayIcon(icon)};}
+  const on=trayIcons.on;
+  tray=new Tray(preferences.enabled?on:trayIcons.off);tray.on('double-click',showMain);refreshTray();
 }
 function openEnginePage(url){const w=new BrowserWindow(windowOptions({width:1000,height:780,title:t('window.options'),autoHideMenuBar:true}));safeWeb(w);w.on('page-title-updated',e=>e.preventDefault());w.loadURL(url).then(()=>w.show());w.webContents.on('did-finish-load',sendOwnPids);}
 async function waitFor(w,expression,timeout=20000){const end=Date.now()+timeout;while(Date.now()<end){if(await w.webContents.executeJavaScript(expression).catch(()=>false))return;await new Promise(r=>setTimeout(r,100));}throw new Error(t('err.engine'));}
