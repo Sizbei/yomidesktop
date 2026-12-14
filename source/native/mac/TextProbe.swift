@@ -588,7 +588,7 @@ func readCommands() {
                 DispatchQueue.global().async { debugProbe(pid: pid_t(pid), needle: needle) }
             }
             if let what = d["requestPermission"] as? String { DispatchQueue.main.async { probe.request(what) } }
-            if d["checkPermissions"] as? Bool == true { DispatchQueue.main.async { probe.checkPermissions(probeScreen: true) } }
+            if d["checkPermissions"] as? Bool == true { DispatchQueue.main.async { probe.checkPermissions(probeScreen: d["probeScreen"] as? Bool ?? true) } }
             if d["scanKey"] != nil || d["enabled"] != nil { DispatchQueue.main.async { probe.keyChanged() } }
             if let w = d["ownerWindow"] { send(["kind": "owner-attached", "window": w, "ok": false]) }
         }

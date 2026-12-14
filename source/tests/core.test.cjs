@@ -61,3 +61,107 @@ test('VLC setup: module folder per architecture, vlcrc filter and token, old fol
   assert.equal(vlc.updateVlcrc(after,'a'.repeat(64)),after,'Running twice changes nothing');
   assert.match(vlc.updateVlcrc('','b'.repeat(64)),/^\r\n# YomiDesktop: direct subtitle text\r\nsub-filter=yomidesktop\r\nyomidesktop-token=b{64}\r\n$/);
 });
+// Spec 6: hints at the pointer and the menu bar model.
+const {translator}=require('../ui/i18n.js');
+const core=require('../core.cjs');
+test('hintFor: each trigger gives its key and text',()=>{
+  const seen=new Set();
+  assert.deepEqual(core.hintFor({kind:'unsupported',source:'Preview',pid:42},{ocrEnabled:false},seen),{key:'noDirect:Preview:42',textKey:'hint.noDirect'});
+  assert.deepEqual(core.hintFor({kind:'unsupported',source:'Preview',pid:42,reason:'no-screen-permission'},{ocrEnabled:true},seen),{key:'screen',textKey:'hint.screen'});
+  assert.deepEqual(core.hintFor({kind:'unsupported',source:'Preview',pid:42,reason:'no-screen-permission'},{ocrEnabled:false},seen),{key:'screen',textKey:'hint.screen'});
+  assert.deepEqual(core.hintFor({kind:'busy'},{ocrEnabled:true},seen),{key:'installing',textKey:'hint.installing'});
+  assert.equal(seen.size,0,'hintFor does not mutate seen');
+});
+test('hintFor: ordinary misses give no hint',()=>{
+  const seen=new Set();
+  assert.equal(core.hintFor({kind:'unsupported',source:'Preview',pid:42,reason:'no-character-provider'},{ocrEnabled:true},seen),null);
+  for(const event of [null,undefined,{count:0},{kind:'stale'},{kind:'failed'},{kind:'result',count:0}])assert.equal(core.hintFor(event,{ocrEnabled:false},seen),null,JSON.stringify(event));
+});
+test('hintFor: once per app, once per install run',()=>{
+  const seen=new Set();const ev={kind:'unsupported',source:'Preview',pid:42};
+  const first=core.hintFor(ev,{ocrEnabled:false},seen);seen.add(first.key);
+  assert.equal(core.hintFor(ev,{ocrEnabled:false},seen),null);
+  assert.equal(core.hintFor({...ev,pid:43},{ocrEnabled:false},seen).key,'noDirect:Preview:43');
+  assert.equal(core.hintFor({...ev,source:'Books'},{ocrEnabled:false},seen).key,'noDirect:Books:42');
+  const busy=core.hintFor({kind:'busy'},{ocrEnabled:false},seen);seen.add(busy.key);
+  assert.equal(core.hintFor({kind:'busy'},{ocrEnabled:false},seen),null);
+  seen.delete('installing');
+  assert.equal(core.hintFor({kind:'busy'},{ocrEnabled:false},seen).key,'installing');
+  seen.add('screen');assert.equal(core.hintFor({...ev,reason:'no-screen-permission'},{ocrEnabled:true},seen),null);
+});
+test('hintFor: text in English and Italian',()=>{
+  const en=translator('en'),it=translator('it');
+  assert.equal(en('hint.noDirect'),'Can’t read text here. Turn on OCR in the menu bar.');
+  assert.equal(en('hint.screen'),'Allow Screen Recording in the menu bar to read images.');
+  assert.equal(en('hint.installing'),'Dictionaries are still installing');
+  for(const key of ['hint.noDirect','hint.screen','hint.installing']){assert.notEqual(it(key),en(key),key);assert.notEqual(it(key),key,key);}
+});
+test('hintBounds: width and height follow the text',()=>{
+  const area={x:0,y:0,width:1920,height:1080},pointer={x:500,y:500};
+  const it=translator('it'),longest=Math.max(...['hint.noDirect','hint.screen','hint.installing'].flatMap(k=>[it(k),translator('en')(k)]).map(s=>s.length));
+  const big=core.hintBounds('x'.repeat(longest),pointer,area);
+  assert(big.width<=420);assert(longest*7.5<=2*(big.width-24),'fits on two lines');
+  const small=core.hintBounds('Hi',pointer,area);assert.equal(small.width,160);assert.equal(small.height,44);
+  assert.equal(core.hintBounds('x'.repeat(30),pointer,area).width,30*7.5+24);
+  assert.equal(core.hintBounds('x'.repeat(80),pointer,area).height,64);
+  assert.equal(core.hintBounds('x'.repeat(80),pointer,area).width,420);
+});
+test('hintBounds: above the pointer, flips below at the top, stays inside at the corners',()=>{
+  const area={x:0,y:25,width:1440,height:875};
+  const b=core.hintBounds('Dictionaries are still installing',{x:500,y:500},area);
+  assert.equal(b.x,512);assert.equal(b.y,500-b.height-12);assert(b.y+b.height<500);
+  const top=core.hintBounds('Dictionaries are still installing',{x:500,y:40},area);
+  assert.equal(top.y,40+24);
+  for(const a of [area,{x:-1920,y:0,width:1920,height:1080},{x:0,y:-1440,width:2560,height:1440}])for(const p of [{x:a.x,y:a.y},{x:a.x+a.width-1,y:a.y},{x:a.x,y:a.y+a.height-1},{x:a.x+a.width-1,y:a.y+a.height-1}]){
+    const r=core.hintBounds('x'.repeat(60),p,a);
+    assert(r.x>=a.x&&r.y>=a.y&&r.x+r.width<=a.x+a.width&&r.y+r.height<=a.y+a.height,JSON.stringify({a,p,r}));
+  }
+});
+const trayBase={enabled:true,accessibility:true,screenRecording:true,ocrEnabled:false,installing:false,startAtLogin:false,keyLabel:'Shift'};
+const trayIds=m=>m.items.map(i=>i.type==='separator'?'-':i.id);
+test('trayModel: five states in priority order',()=>{
+  const t=translator('en');const first=input=>core.trayModel({...trayBase,...input},t).items[0].label;
+  assert.equal(first({}),'Press Shift on a word to look up');
+  assert.equal(first({installing:true}),'Installing dictionaries…');
+  assert.equal(first({installing:true,enabled:false}),'Paused');
+  assert.equal(first({installing:true,enabled:false,ocrEnabled:true,screenRecording:false}),'OCR needs Screen Recording');
+  assert.equal(first({installing:true,enabled:false,ocrEnabled:true,screenRecording:false,accessibility:false}),'Accessibility is off');
+  assert.equal(first({screenRecording:false}),'Press Shift on a word to look up','Screen Recording only matters with OCR on');
+  assert.equal(first({accessibility:undefined,screenRecording:undefined,ocrEnabled:true}),'Press Shift on a word to look up','permissions default to true');
+});
+test('trayModel: item order, separators and extra items',()=>{
+  const t=translator('en');
+  assert.deepEqual(trayIds(core.trayModel(trayBase,t)),['state','-','pause','ocr','login','-','settings','-','quit']);
+  assert.deepEqual(trayIds(core.trayModel({...trayBase,accessibility:false},t)),['state','allow-accessibility','-','pause','ocr','login','-','settings','-','quit']);
+  assert.deepEqual(trayIds(core.trayModel({...trayBase,ocrEnabled:true,screenRecording:false},t)),['state','allow-screen','-','pause','ocr','login','-','settings','-','quit']);
+  for(const s of [{enabled:false},{installing:true}])assert.deepEqual(trayIds(core.trayModel({...trayBase,...s},t)),['state','-','pause','ocr','login','-','settings','-','quit']);
+  const m=core.trayModel(trayBase,t),by=id=>m.items.find(i=>i.id===id);
+  assert.equal(by('state').enabled,false);
+  assert.equal(by('settings').accelerator,'CommandOrControl+,');assert.equal(by('quit').accelerator,'CommandOrControl+Q');
+  assert.equal(m.tooltip,by('state').label);
+  assert.equal(core.trayModel({...trayBase,accessibility:false},t).tooltip,'Accessibility is off');
+});
+test('trayModel: checkboxes and pause follow their inputs',()=>{
+  const t=translator('en');const by=(input,id)=>core.trayModel({...trayBase,...input},t).items.find(i=>i.id===id);
+  assert.equal(by({},'ocr').type,'checkbox');assert.equal(by({},'ocr').checked,false);assert.equal(by({ocrEnabled:true},'ocr').checked,true);
+  assert.equal(by({},'login').type,'checkbox');assert.equal(by({},'login').checked,false);assert.equal(by({startAtLogin:true},'login').checked,true);
+  assert.equal(by({},'pause').label,'Pause YomiDesktop');assert.equal(by({enabled:false},'pause').label,'Resume YomiDesktop');
+});
+test('trayModel: English and Italian labels, stable JSON',()=>{
+  const en=core.trayModel({...trayBase,accessibility:false},translator('en'));
+  assert.deepEqual(en.items.filter(i=>i.label).map(i=>i.label),['Accessibility is off','Allow Accessibility…','Pause YomiDesktop','Read Images (OCR)','Open at Login','Settings…','Quit YomiDesktop']);
+  assert.equal(core.trayModel({...trayBase,ocrEnabled:true,screenRecording:false},translator('en')).items[1].label,'Allow Screen Recording…');
+  const it=core.trayModel({...trayBase,accessibility:false},translator('it'));
+  const itLabels=it.items.filter(i=>i.label).map(i=>i.label);
+  for(let i=0;i<itLabels.length;i++){assert(!itLabels[i].startsWith('tray.'),itLabels[i]);}
+  assert.notDeepEqual(itLabels,en.items.filter(i=>i.label).map(i=>i.label));
+  assert.match(core.trayModel(trayBase,translator('it')).tooltip,/Shift/);
+  assert.equal(JSON.stringify(core.trayModel(trayBase,translator('en'))),JSON.stringify(core.trayModel({...trayBase},translator('en'))));
+});
+test('spec 6 strings exist in both languages',()=>{
+  const {strings}=require('../ui/i18n.js');
+  const keys=['hint.noDirect','hint.screen','hint.installing','tray.state.ax','tray.state.screen','tray.state.paused','tray.state.installing','tray.state.ready','tray.allowAx','tray.allowScreen','tray.pause','tray.resume','tray.ocr','tray.login','tray.settings','tray.quitApp','setup.trySample','sample.intro','sample.lines','sample.fallback','status.turnOnOcr'];
+  for(const k of keys){assert(strings.en[k],'en '+k);assert(strings.it[k],'it '+k);}
+  assert.equal(strings.en['sample.lines'],strings.it['sample.lines']);assert.equal(strings.en['sample.lines'].split('\n').length,5);
+  assert.equal(translator('en')('phase.noDirect',{source:'Preview'}),'Preview: can’t read text directly.');
+});

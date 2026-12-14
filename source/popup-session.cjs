@@ -7,13 +7,25 @@ class PopupSession {
     Object.assign(this,{visible,bounds,close,delay,schedule,cancel});
     this.active=false;this.pending=false;this.entered=false;this.anchor=null;this.point=null;
     this.origin=null;this.lastShownAnchor=null;this.lastShownOrigin=null;
-    this.timer=null;this.gesture=0;this.suppressed=null;this.latestSequence=0;this.dismissedThrough=0;
+    this.timer=null;this.hintOn=false;this.hintTimer=null;this.gesture=0;this.suppressed=null;this.latestSequence=0;this.dismissedThrough=0;
   }
   cancelClose(){if(this.timer!==null){this.cancel(this.timer);this.timer=null;}}
-  reset(){this.cancelClose();this.active=false;this.pending=false;this.entered=false;this.anchor=null;this.origin=null;this.lastShownAnchor=null;this.lastShownOrigin=null;this.dismissedThrough=this.latestSequence;}
+  // A hint is separate from the lookup popup: it never makes visible() true and has its own timer.
+  get hintShowing(){return this.hintOn;}
+  clearHint(){this.hintOn=false;if(this.hintTimer!==null){this.cancel(this.hintTimer);this.hintTimer=null;}}
+  hint(ms){
+    this.clearHint();this.hintOn=true;
+    this.hintTimer=this.schedule(()=>{this.hintTimer=null;if(this.hintOn){this.hintOn=false;this.close();}},ms);
+  }
+  closeHint(){if(!this.hintOn)return false;this.clearHint();this.close();return true;}
+  escape(){return this.closeHint();}
+  pointerDown(){return this.closeHint();}
+  reset(){this.clearHint();this.cancelClose();this.active=false;this.pending=false;this.entered=false;this.anchor=null;this.origin=null;this.lastShownAnchor=null;this.lastShownOrigin=null;this.dismissedThrough=this.latestSequence;}
   newReader(){this.reset();this.gesture=0;this.suppressed=null;this.latestSequence=0;this.dismissedThrough=0;}
   shiftDown(gesture){
     this.gesture=gesture;
+    // A press over a hint closes the hint and goes on to a normal lookup.
+    if(this.closeHint()){this.suppressed=null;return;}
     // A press closes only a popup the user can see. A lookup still pending (or one that found nothing) must not
     // swallow the press: it starts a new lookup, and results of the older press are rejected by `accepts`.
     this.suppressed=this.visible()?gesture:null;
@@ -30,7 +42,7 @@ class PopupSession {
     this.origin=point;
     this.check();
   }
-  shown(anchor){this.pending=false;this.anchor=anchor;this.lastShownAnchor=anchor;this.lastShownOrigin=this.origin;this.check();}
+  shown(anchor){this.clearHint();this.pending=false;this.anchor=anchor;this.lastShownAnchor=anchor;this.lastShownOrigin=this.origin;this.check();}
   empty(){
     this.pending=false;
     if(this.visible()&&this.atSource(this.lastShownAnchor,this.lastShownOrigin)){this.anchor=this.lastShownAnchor;this.origin=this.lastShownOrigin;}

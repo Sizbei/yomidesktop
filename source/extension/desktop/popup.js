@@ -17,6 +17,15 @@ await Application.main(true,async(application)=>{
   display.setHistorySettings({clearable:true,useBrowserHistory:false});
   const ocrBadge=document.createElement('span');ocrBadge.id='desktop-ocr';ocrBadge.textContent='OCR';ocrBadge.hidden=true;
   ocrBadge.title='Text recognized locally from the screen';document.body.append(ocrBadge);
+  // A short hint at the pointer (main sizes the window): it stands in for the results until the next lookup.
+  const hintEl=document.createElement('div');hintEl.id='desktop-hint';hintEl.hidden=true;document.body.append(hintEl);
+  const contentOuter=document.querySelector('.content-outer');
+  const hint=(text)=>{
+    const show=typeof text==='string'&&text.length>0;
+    hintEl.textContent=show?text:'';hintEl.hidden=!show;
+    if(contentOuter)contentOuter.hidden=show;
+    if(show)ocrBadge.hidden=true;
+  };
   let activeRender=null;
   const settleRender=(result,error)=>{
     if(!activeRender)return;
@@ -29,7 +38,9 @@ await Application.main(true,async(application)=>{
   let generation=0;
   window.yomiDesktop={
     display,application,audio,anki,
+    hint,
     lookup:async(payload)=>{
+      hint(null);
       const id=++generation;settleRender({stale:true});
       const options=await application.api.optionsGet({current:true});
       const context={current:true,url:payload.url||'desktop://'+(payload.source||'app'),depth:0};

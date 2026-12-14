@@ -41,6 +41,8 @@ b,strong{font-weight:600}
 #status:empty{display:none}
 #status.error{color:var(--bad)}
 #status.warn{color:var(--warn)}
+#turn-on-ocr{display:block;margin-top:8px}
+#turn-on-ocr[hidden]{display:none}
 .bimport summary{cursor:pointer;margin:0}
 .bimport[open] summary{margin-bottom:8px}
 .bimport-row{display:flex;align-items:center;gap:12px;margin:8px 0}

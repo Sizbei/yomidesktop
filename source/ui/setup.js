@@ -114,6 +114,8 @@ $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText('205549
 document.querySelectorAll('[data-link]').forEach(b=>{b.onclick=()=>host.command('open-link',{id:b.dataset.link});});
 // Leave the wizard at any step (not while installing): the main window opens.
 if(!isMac)$('close-setup').hidden=true;
+// macOS: open a sample text in TextEdit to try the key before finishing (needs Accessibility).
+$('try-sample').hidden=!isMac;$('try-sample').onclick=()=>host.command('open-sample').catch(()=>{});
 $('close-setup').onclick=()=>{if(!busy)host.command('finish-setup',{}).catch(()=>{});};
 // macOS: copy Yomitan's dictionaries and settings from a browser profile (re-checked when the window gets focus,
 // e.g. after quitting the browser).
@@ -126,7 +128,7 @@ let perms;
 function renderPerms(p){
   perms=p;MacPermissions.render($('mac-perms'),p,t,host);
   const missing=Boolean(p&&!p.accessibility);
-  $('done-perm-note').hidden=!missing;$('done-heading').textContent=t(missing?'setup.doneHPerm':'setup.doneH');MacPermissions.render($('done-perms'),missing?p:undefined,t,host);
+  $('try-sample').disabled=missing;$('done-perm-note').hidden=!missing;$('done-heading').textContent=t(missing?'setup.doneHPerm':'setup.doneH');MacPermissions.render($('done-perms'),missing?p:undefined,t,host);
   const welcome=document.querySelector('[data-i18n-html^="setup.welcomeP2"]');if(welcome)welcome.innerHTML=t(missing?'setup.welcomeP2.mac':'setup.welcomeP2');
 }
 host.command('status').then(s=>renderPerms(s.permissions)).catch(()=>{});
