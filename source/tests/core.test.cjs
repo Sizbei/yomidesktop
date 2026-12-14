@@ -163,5 +163,6 @@ test('spec 6 strings exist in both languages',()=>{
   const keys=['hint.noDirect','hint.screen','hint.installing','tray.state.ax','tray.state.screen','tray.state.paused','tray.state.installing','tray.state.ready','tray.allowAx','tray.allowScreen','tray.pause','tray.resume','tray.ocr','tray.login','tray.settings','tray.quitApp','setup.trySample','sample.intro','sample.lines','sample.fallback','status.turnOnOcr'];
   for(const k of keys){assert(strings.en[k],'en '+k);assert(strings.it[k],'it '+k);}
   assert.equal(strings.en['sample.lines'],strings.it['sample.lines']);assert.equal(strings.en['sample.lines'].split('\n').length,5);
-  assert.equal(translator('en')('phase.noDirect',{source:'Preview'}),'Preview: can’t read text directly.');
+  assert.equal(translator('en')('phase.noDirectMac',{source:'Preview'}),'Preview: can’t read text directly.');
+  assert.equal(translator('en')('phase.noDirect',{source:'Preview'}),'Preview: direct reading not available. You can turn on OCR.');
 });

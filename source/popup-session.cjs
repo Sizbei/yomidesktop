@@ -15,7 +15,9 @@ class PopupSession {
   clearHint(){this.hintOn=false;if(this.hintTimer!==null){this.cancel(this.hintTimer);this.hintTimer=null;}}
   hint(ms){
     this.clearHint();this.hintOn=true;
-    this.hintTimer=this.schedule(()=>{this.hintTimer=null;if(this.hintOn){this.hintOn=false;this.close();}},ms);
+    // A lookup still running when the time is up gets to finish: shown() replaces the hint, empty() lets it close.
+    const fire=()=>{this.hintTimer=null;if(!this.hintOn)return;if(this.pending){this.hintTimer=this.schedule(fire,250);return;}this.hintOn=false;this.close();};
+    this.hintTimer=this.schedule(fire,ms);
   }
   closeHint(){if(!this.hintOn)return false;this.clearHint();this.close();return true;}
   escape(){return this.closeHint();}
@@ -57,6 +59,8 @@ class PopupSession {
   pointer(point){this.point=point;this.check();}
   check(){
     if(!this.active||!this.point)return;
+    // A hint is not a lookup popup: moving the pointer doesn't close it; its own timer, a press, Esc or a click do.
+    if(this.hintOn&&!this.visible())return;
     if(this.visible()&&contained(this.point,this.bounds())){this.entered=true;this.cancelClose();return;}
     if(!this.entered&&this.atSource()){this.cancelClose();return;}
     if(this.timer===null)this.timer=this.schedule(()=>{this.timer=null;this.close();},this.delay);

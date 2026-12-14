@@ -71,7 +71,7 @@ const showMain=()=>{mainWindow.show();if(isMac)app.focus({steal:true});};
 // macOS (spec 6 R3): the menu comes from trayModel and is rebuilt only when it changed.
 let lastTrayJson='';
 const trayActions={'allow-accessibility':()=>requestPermission('accessibility'),'allow-screen':()=>requestPermission('screen'),pause:()=>toggleEnabled(!preferences.enabled),ocr:()=>setOcr(!preferences.ocrEnabled),login:()=>setStartAtLogin(!preferences.startAtLogin),settings:showMain,quit:()=>app.quit()};
-const trayItem=({id,...item})=>trayActions[id]?{...item,click:()=>Promise.resolve(trayActions[id]()).catch(e=>log('tray-error',errorMessage(e)))}:item;
+const trayItem=({id,...item})=>trayActions[id]?{...item,click:()=>Promise.resolve().then(trayActions[id]).catch(e=>log('tray-error',errorMessage(e)))}:item;
 function refreshTray(){
   if(isMac){const model=trayModel({enabled:preferences.enabled,accessibility:status.permissions?.accessibility,screenRecording:status.permissions?.screen,ocrEnabled:preferences.ocrEnabled,installing:Boolean(dbBusy||status.setupProgress),startAtLogin:preferences.startAtLogin,keyLabel:scanKey().label},t),json=JSON.stringify(model);
     if(json===lastTrayJson)return;lastTrayJson=json;tray.setImage(preferences.enabled?trayIcons.on:trayIcons.off);tray.setToolTip(model.tooltip);tray.setContextMenu(Menu.buildFromTemplate(model.items.map(trayItem)));return;}
@@ -87,7 +87,7 @@ function grayIcon(image){
 }
 function toggleEnabled(value){preferences.enabled=Boolean(value);savePrefs();if(native?.stdin.writable)native.stdin.write(JSON.stringify({enabled:preferences.enabled})+'\n');setStatus({enabled:preferences.enabled});if(!value)hidePopup();}
 // Shared by the IPC commands and the macOS menu (menu items can't send IPC: spec 6 R3.2a).
-function setOcr(enabled){preferences.ocrEnabled=Boolean(enabled);savePrefs();sendOwnPids();const update={ocr:ocrText(),ocrEnabled:preferences.ocrEnabled};if(isMac){lastUnsupported='';if(['phase.noDirect','phase.noText'].includes(status.phaseKey))Object.assign(update,readyPhase());}setStatus(update);}
+function setOcr(enabled){preferences.ocrEnabled=Boolean(enabled);savePrefs();sendOwnPids();const update={ocr:ocrText(),ocrEnabled:preferences.ocrEnabled};if(isMac){lastUnsupported='';if(['phase.noDirectMac','phase.noText'].includes(status.phaseKey))Object.assign(update,readyPhase());}setStatus(update);}
 function setStartAtLogin(enabled){preferences.startAtLogin=Boolean(enabled);app.setLoginItemSettings({openAtLogin:preferences.startAtLogin,path:process.execPath,args:['--background']});savePrefs();if(tray)refreshTray();}
 // macOS: the reader asks for the permission (this also adds YomiDesktop to the list), then the Settings pane opens.
 async function requestPermission(name){const pane={accessibility:'Privacy_Accessibility',screen:'Privacy_ScreenCapture'}[name];if(!isMac||!pane)return false;if(native?.stdin?.writable)native.stdin.write(JSON.stringify({requestPermission:name})+'\n');await new Promise(r=>setTimeout(r,500));await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?'+pane);return true;}
@@ -200,10 +200,11 @@ function parkPopup(){if(isMac){popup.hide();return;}const b=popup.getBounds();po
 function hidePopup(){const hinted=hintOpen||popupSession.hintShowing;popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&(popupOpen||hinted)){popupOpen=false;parkPopup();}hintOpen=false;vlcBridge?.release();}
 function offerHint(event,pointer){if(!isMac||!popupReady)return;const hint=hintFor(event,{ocrEnabled:preferences.ocrEnabled},hintsSeen);if(!hint)return;hintsSeen.add(hint.key);showHint(t(hint.textKey),pointer);}
 async function showHint(text,pointer){
-  try{hidePopup();const id=requestId;popup.setMinimumSize(1,1);popup.setBounds(hintBounds(text,pointer,screen.getDisplayNearestPoint(pointer).workArea));
+  let id=-1;
+  try{hidePopup();id=requestId;popup.setMinimumSize(1,1);popup.setBounds(hintBounds(text,pointer,screen.getDisplayNearestPoint(pointer).workArea));
     await popup.webContents.executeJavaScript(`window.yomiDesktop.hint(${JSON.stringify(text)})`);if(id!==requestId)return;
     popup.showInactive();popup.moveTop();hintOpen=true;popupSession.hint(Math.min(4500,Math.max(2500,1500+60*text.length)));
-  }catch(e){log('hint-error',errorMessage(e));hidePopup();}
+  }catch(e){log('hint-error',errorMessage(e));if(id===-1||id===requestId)hidePopup();}
 }
 const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
 // True while a dictionary is deleted or written: the database is locked and lookups would wait for minutes.
@@ -276,12 +277,12 @@ function startNative(){
         if(event.data?.kind==='unsupported'){
           popupSession.empty();
           const source=String(event.data.source||'App'),key=source+':'+event.data.reason;
-          if(key!==lastUnsupported){lastUnsupported=key;log('text-unavailable',source+' '+event.data.reason);setStatus(preferences.ocrEnabled?phase('phase.noText'):phase('phase.noDirect',{source}));}
+          if(key!==lastUnsupported){lastUnsupported=key;log('text-unavailable',source+' '+event.data.reason);setStatus(preferences.ocrEnabled?phase('phase.noText'):phase(isMac?'phase.noDirectMac':'phase.noDirect',{source}));}
           offerHint({...event.data,source},toDip(lastCursor));
         }else if(event.data)lookup({...event.data,nativeGesture:event.gesture,nativeSequence:event.sequence,readerMs:{wait:event.waitMs,read:event.readMs}});else popupSession.empty();
         break;
       }
-      case 'escape':if(popupSession.escape())break;if(popupSession.active||popupVisible())hidePopup();break;
+      case 'escape':requestId++;if(popupSession.escape())break;if(popupSession.active||popupVisible())hidePopup();break;
       case 'pointer-down':if(popupSession.pointerDown())break;if(popupVisible()){if(!contained(toDip({x:event.x,y:event.y}),popup.getBounds()))hidePopup();}break;
       case 'foreground':if(event.pid!==process.pid&&(event.pid!==lastSourcePid||(lastSourceWindow&&event.hwnd!==lastSourceWindow)))hidePopup();break;
       case 'vlc-windows':vlcBridge?.windows(event.windows);break;

@@ -20,7 +20,7 @@ function update(s){
   // macOS: without Accessibility the key does nothing, so say that under the title instead of a silent "On".
   const needsAccess=Boolean(s.permissions&&!s.permissions.accessibility&&!s.error&&s.ready);if(needsAccess)$('status').textContent=t('perm.first');$('status').classList.toggle('warn',needsAccess);
   // An app whose text can't be read directly: offer OCR right under the line that says so.
-  $('turn-on-ocr').hidden=s.phaseKey!=='phase.noDirect'||Boolean(s.error);
+  $('turn-on-ocr').hidden=s.phaseKey!=='phase.noDirectMac'||Boolean(s.error);
   if(typeof s.ocrEnabled==='boolean')$('ocr-toggle').checked=s.ocrEnabled;
   $('toggle').checked=Boolean(s.enabled);$('toggle-label').textContent=t(s.enabled?'on':'paused');document.body.classList.toggle('paused',!s.enabled);
   // The count sits in the section title; the line below only speaks when there is nothing to count.

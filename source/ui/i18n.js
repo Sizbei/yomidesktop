@@ -24,7 +24,7 @@ en:{
   // Status (main process)
   'phase.start':'Starting…','phase.ready':'Ready. Point at a word and press {key}','phase.restart':'Restarting the panel…',
   'phase.failed':'Lookup failed. Try again with {key}.','phase.installing':'Installing dictionaries… lookups resume when it’s done.','phase.noReader':'Windows text reading not available',
-  'phase.noText':'No text recognized at this point.','phase.noDirect':'{source}: can’t read text directly.','status.turnOnOcr':'Turn on OCR',
+  'phase.noText':'No text recognized at this point.','phase.noDirect':'{source}: direct reading not available. You can turn on OCR.','phase.noDirectMac':'{source}: can’t read text directly.','status.turnOnOcr':'Turn on OCR',
   'ocr.ready':'Japanese, read on this computer','ocr.unavailable':'Japanese OCR not available','ocr.off':'OCR off',
   'anki.prepared':'Cards ready','anki.todo':'Not connected','anki.connected':'Connected','anki.notConnected':'Not connected','anki.connectedReady':'Connected, cards ready',
   'anki.openHint':'Open Anki and check AnkiConnect. ','anki.badDeck':'Invalid deck name','anki.version':'AnkiConnect version 6 is required.',
@@ -89,7 +89,7 @@ it:{
   'note.ocr':'Il testo si legge direttamente quando l’app lo permette. Altrimenti l’OCR legge il giapponese sullo schermo, anche nelle immagini e nelle chat. I caratteri poco nitidi possono uscire sbagliati.',
   'phase.start':'Avvio…','phase.ready':'Pronto. Punta una parola e premi {key}','phase.restart':'Riavvio del pannello…',
   'phase.failed':'Ricerca non riuscita. Riprova con {key}.','phase.installing':'Installazione dei dizionari… le ricerche riprendono alla fine.','phase.noReader':'Lettura Windows non disponibile',
-  'phase.noText':'Nessun testo riconosciuto in questo punto.','phase.noDirect':'{source}: il testo non si legge direttamente.','status.turnOnOcr':'Attiva l’OCR',
+  'phase.noText':'Nessun testo riconosciuto in questo punto.','phase.noDirect':'{source}: lettura diretta non disponibile. Puoi attivare l’OCR.','phase.noDirectMac':'{source}: il testo non si legge direttamente.','status.turnOnOcr':'Attiva l’OCR',
   'ocr.ready':'Giapponese, letto su questo computer','ocr.unavailable':'OCR giapponese non disponibile','ocr.off':'OCR disattivato',
   'anki.prepared':'Carte pronte','anki.todo':'Da collegare','anki.connected':'Collegato','anki.notConnected':'Non collegato','anki.connectedReady':'Collegato, carte pronte',
   'anki.openHint':'Apri Anki e verifica AnkiConnect. ','anki.badDeck':'Nome mazzo non valido','anki.version':'È richiesto AnkiConnect versione 6.',
