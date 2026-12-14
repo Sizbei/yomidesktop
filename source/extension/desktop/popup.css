@@ -11,4 +11,5 @@ html[data-theme=dark]::after { border-color: #666; }
 #desktop-ocr { position:fixed;bottom:7px;right:20px;z-index:1000;font:10px/1.4 sans-serif;letter-spacing:.04em;padding:2px 5px;border-radius:4px;background:#333c;color:#eee;pointer-events:none; }
 #desktop-ocr[hidden] { display:none; }
 #desktop-hint { position:fixed;inset:0;z-index:1001;display:flex;align-items:center;box-sizing:border-box;padding:12px;font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--background-color,#fff);color:var(--text-color,#000);overflow:hidden;text-wrap:balance; }
+#desktop-hint > span { display:block;flex:none;width:max-content;max-width:396px;text-wrap:balance; }
 #desktop-hint[hidden], .content-outer[hidden] { display:none; }

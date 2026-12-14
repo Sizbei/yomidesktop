@@ -18,13 +18,18 @@ await Application.main(true,async(application)=>{
   const ocrBadge=document.createElement('span');ocrBadge.id='desktop-ocr';ocrBadge.textContent='OCR';ocrBadge.hidden=true;
   ocrBadge.title='Text recognized locally from the screen';document.body.append(ocrBadge);
   // A short hint at the pointer (main sizes the window): it stands in for the results until the next lookup.
+  // hint(text) returns the box size main needs ({width,height} in px, 12 px padding included); hint(null) resets and returns null.
   const hintEl=document.createElement('div');hintEl.id='desktop-hint';hintEl.hidden=true;document.body.append(hintEl);
+  const hintText=document.createElement('span');hintEl.append(hintText);
   const contentOuter=document.querySelector('.content-outer');
   const hint=(text)=>{
     const show=typeof text==='string'&&text.length>0;
-    hintEl.textContent=show?text:'';hintEl.hidden=!show;
+    hintText.textContent=show?text:'';hintEl.hidden=!show;
     if(contentOuter)contentOuter.hidden=show;
-    if(show)ocrBadge.hidden=true;
+    if(!show)return null;
+    ocrBadge.hidden=true;
+    const range=document.createRange();range.selectNodeContents(hintText.firstChild);
+    return {width:Math.ceil(range.getBoundingClientRect().width)+24,height:Math.ceil(hintText.getBoundingClientRect().height)+24};
   };
   let activeRender=null;
   const settleRender=(result,error)=>{

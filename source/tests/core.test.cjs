@@ -96,38 +96,67 @@ test('hintFor: text in English and Italian',()=>{
   assert.equal(en('hint.installing'),'Dictionaries are still installing.');
   for(const key of ['hint.noDirect','hint.screen','hint.installing']){assert.notEqual(it(key),en(key),key);assert.notEqual(it(key),key,key);}
 });
-test('hintBounds: width and height follow the text',()=>{
+test('hintPlace: size comes from the measurement, rounded up and capped',()=>{
+  assert.equal(typeof core.hintPlace,'function');
   const area={x:0,y:0,width:1920,height:1080},pointer={x:500,y:500};
-  const it=translator('it'),longest=Math.max(...['hint.noDirect','hint.screen','hint.installing'].flatMap(k=>[it(k),translator('en')(k)]).map(s=>s.length));
-  const big=core.hintBounds('x'.repeat(longest),pointer,area);
-  assert(big.width<=420);assert(longest*6.4<=2*(big.width-24),'fits on two lines');
-  const small=core.hintBounds('Hi',pointer,area);assert.equal(small.width,160);assert.equal(small.height,44);
-  assert.equal(core.hintBounds('x'.repeat(30),pointer,area).width,30*6.4+24);
-  assert.equal(core.hintBounds('x'.repeat(80),pointer,area).height,64);
-  assert.equal(core.hintBounds('x'.repeat(80),pointer,area).width,420);
+  assert.deepEqual(core.hintPlace({width:207.49,height:60.2},pointer,area),{x:512,y:500-61-12,width:208,height:61});
+  assert.equal(core.hintPlace({width:60,height:44},pointer,area).width,60,'no minimum width');
+  assert.equal(core.hintPlace({width:420,height:44},pointer,area).width,420);
+  assert.equal(core.hintPlace({width:600,height:64},pointer,area).width,420,'420 cap');
+  const narrow=core.hintPlace({width:400,height:64},{x:100,y:40},{x:0,y:0,width:300,height:50});
+  assert.deepEqual(narrow,{x:0,y:0,width:300,height:50},'a narrow, short work area caps both sides');
 });
-test('hintBounds: above the pointer, flips below at the top, stays inside at the corners',()=>{
-  const area={x:0,y:25,width:1440,height:875};
-  const b=core.hintBounds('Dictionaries are still installing',{x:500,y:500},area);
-  assert.equal(b.x,512);assert.equal(b.y,500-b.height-12);assert(b.y+b.height<500);
-  const top=core.hintBounds('Dictionaries are still installing',{x:500,y:40},area);
-  assert.equal(top.y,40+24);
-  for(const a of [area,{x:-1920,y:0,width:1920,height:1080},{x:0,y:-1440,width:2560,height:1440}])for(const p of [{x:a.x,y:a.y},{x:a.x+a.width-1,y:a.y},{x:a.x,y:a.y+a.height-1},{x:a.x+a.width-1,y:a.y+a.height-1}]){
-    const r=core.hintBounds('x'.repeat(60),p,a);
+test('hintPlace: above the pointer, flips below at the top, clamps right and bottom',()=>{
+  const area={x:0,y:25,width:1440,height:875},size={width:200,height:44};
+  assert.deepEqual(core.hintPlace(size,{x:500,y:500},area),{x:512,y:444,width:200,height:44});
+  assert.equal(core.hintPlace(size,{x:500,y:81},area).y,25,'fits exactly above: no flip');
+  assert.equal(core.hintPlace(size,{x:500,y:80},area).y,104,'flips to pointer.y+24');
+  assert.equal(core.hintPlace(size,{x:500,y:40},area).y,64);
+  assert.equal(core.hintPlace(size,{x:1439,y:500},area).x,1240,'kept inside the right edge');
+  assert.equal(core.hintPlace(size,{x:10,y:50},{x:0,y:0,width:400,height:100}).y,56,'flipped below, then kept inside the bottom');
+});
+test('hintPlace: negative-origin displays and every corner stay inside, in whole pixels',()=>{
+  assert.deepEqual(core.hintPlace({width:200,height:44},{x:-5,y:500},{x:-1920,y:0,width:1920,height:1080}),{x:-200,y:444,width:200,height:44});
+  assert.equal(core.hintPlace({width:200,height:44},{x:100,y:-1430},{x:0,y:-1440,width:2560,height:1440}).y,-1406);
+  for(const a of [{x:0,y:25,width:1440,height:875},{x:-1920,y:0,width:1920,height:1080},{x:0,y:-1440,width:2560,height:1440}])for(const p of [{x:a.x,y:a.y},{x:a.x+a.width-1,y:a.y},{x:a.x,y:a.y+a.height-1},{x:a.x+a.width-1,y:a.y+a.height-1}]){
+    const r=core.hintPlace({width:396.2,height:83.4},p,a);
     assert(r.x>=a.x&&r.y>=a.y&&r.x+r.width<=a.x+a.width&&r.y+r.height<=a.y+a.height,JSON.stringify({a,p,r}));
+    assert(Object.values(r).every(Number.isInteger),JSON.stringify(r));
   }
+});
+test('hintPlace: a missing or broken measurement falls back to 420x64',()=>{
+  const area={x:0,y:0,width:1920,height:1080},pointer={x:500,y:500};
+  for(const size of [null,undefined,{},{width:NaN,height:44},{width:Infinity,height:44},{width:-1,height:44},{width:200,height:0},{width:'200',height:'44'}]){
+    const r=core.hintPlace(size,pointer,area);
+    assert.deepEqual(r,{x:512,y:500-64-12,width:420,height:64},String(JSON.stringify(size)));
+  }
+  assert.deepEqual(core.hintPlace(null,{x:10,y:40},{x:0,y:0,width:300,height:50}),{x:0,y:0,width:300,height:50},'the fallback is capped by a narrow work area');
 });
 const trayBase={enabled:true,accessibility:true,screenRecording:true,ocrEnabled:false,installing:false,startAtLogin:false,keyLabel:'Shift'};
 const trayIds=m=>m.items.map(i=>i.type==='separator'?'-':i.id);
-test('trayModel: five states in priority order',()=>{
+test('trayModel: seven states in priority order',()=>{
   const t=translator('en');const first=input=>core.trayModel({...trayBase,...input},t).items[0].label;
   assert.equal(first({}),'Press Shift on a word to look up');
+  assert.equal(first({starting:false,failed:false}),'Press Shift on a word to look up');
   assert.equal(first({installing:true}),'Installing dictionaries…');
-  assert.equal(first({installing:true,enabled:false}),'Paused');
-  assert.equal(first({installing:true,enabled:false,ocrEnabled:true,screenRecording:false}),'OCR needs Screen Recording');
-  assert.equal(first({installing:true,enabled:false,ocrEnabled:true,screenRecording:false,accessibility:false}),'Accessibility is off');
+  assert.equal(first({installing:true,starting:true}),'Starting YomiDesktop…');
+  assert.equal(first({installing:true,starting:true,enabled:false}),'Paused');
+  assert.equal(first({installing:true,starting:true,enabled:false,ocrEnabled:true,screenRecording:false}),'OCR needs Screen Recording');
+  assert.equal(first({installing:true,starting:true,enabled:false,ocrEnabled:true,screenRecording:false,accessibility:false}),'Accessibility is off');
+  assert.equal(first({installing:true,starting:true,enabled:false,ocrEnabled:true,screenRecording:false,accessibility:false,failed:true}),'YomiDesktop didn’t start');
+  assert.equal(first({failed:true}),'YomiDesktop didn’t start');
+  assert.equal(first({starting:true}),'Starting YomiDesktop…');
   assert.equal(first({screenRecording:false}),'Press Shift on a word to look up','Screen Recording only matters with OCR on');
   assert.equal(first({accessibility:undefined,screenRecording:undefined,ocrEnabled:true}),'Press Shift on a word to look up','permissions default to true');
+});
+test('trayModel: starting and failed: rows, tooltip, English and Italian',()=>{
+  const t=translator('en');
+  assert.deepEqual(trayIds(core.trayModel({...trayBase,failed:true,accessibility:false},t)),['state','-','pause','ocr','login','-','settings','-','quit'],'failed outranks the Allow row');
+  assert.deepEqual(trayIds(core.trayModel({...trayBase,starting:true,accessibility:false},t)),['state','allow-accessibility','-','pause','ocr','login','-','settings','-','quit']);
+  for(const s of [{starting:true},{failed:true}]){const m=core.trayModel({...trayBase,...s},t);assert.equal(m.tooltip,m.items[0].label,JSON.stringify(s));assert.equal(m.items[0].enabled,false);}
+  const label=(lang,s)=>core.trayModel({...trayBase,...s},translator(lang)).items[0].label;
+  assert.equal(label('en',{starting:true}),'Starting YomiDesktop…');assert.equal(label('it',{starting:true}),'Avvio di YomiDesktop…');
+  assert.equal(label('en',{failed:true}),'YomiDesktop didn’t start');assert.equal(label('it',{failed:true}),'YomiDesktop non è partito');
 });
 test('trayModel: item order, separators and extra items',()=>{
   const t=translator('en');
@@ -137,7 +166,7 @@ test('trayModel: item order, separators and extra items',()=>{
   for(const s of [{enabled:false},{installing:true}])assert.deepEqual(trayIds(core.trayModel({...trayBase,...s},t)),['state','-','pause','ocr','login','-','settings','-','quit']);
   const m=core.trayModel(trayBase,t),by=id=>m.items.find(i=>i.id===id);
   assert.equal(by('state').enabled,false);
-  assert.equal(by('settings').accelerator,'CommandOrControl+,');assert.equal(by('quit').accelerator,'CommandOrControl+Q');
+  assert.equal(Object.hasOwn(by('settings'),'accelerator'),false,'no ⌘, on Settings (F6)');assert.equal(by('quit').accelerator,'CommandOrControl+Q');
   assert.equal(m.tooltip,by('state').label);
   assert.equal(core.trayModel({...trayBase,accessibility:false},t).tooltip,'Accessibility is off');
 });
@@ -160,9 +189,74 @@ test('trayModel: English and Italian labels, stable JSON',()=>{
 });
 test('spec 6 strings exist in both languages',()=>{
   const {strings}=require('../ui/i18n.js');
-  const keys=['hint.noDirect','hint.screen','hint.installing','tray.state.ax','tray.state.screen','tray.state.paused','tray.state.installing','tray.state.ready','tray.allowAx','tray.allowScreen','tray.pause','tray.resume','tray.ocr','tray.login','tray.settings','tray.quitApp','setup.trySample','sample.intro','sample.lines','sample.fallback','status.turnOnOcr'];
+  const keys=['hint.noDirect','hint.screen','hint.installing','tray.state.ax','tray.state.screen','tray.state.paused','tray.state.installing','tray.state.ready','tray.allowAx','tray.allowScreen','tray.pause','tray.resume','tray.ocr','tray.login','tray.settings','tray.quitApp','setup.trySample','sample.intro','sample.lines','sample.fallback','status.turnOnOcr','tray.state.starting','tray.state.error','phase.noReaderMac','setup.infoFail'];
   for(const k of keys){assert(strings.en[k],'en '+k);assert(strings.it[k],'it '+k);}
   assert.equal(strings.en['sample.lines'],strings.it['sample.lines']);assert.equal(strings.en['sample.lines'].split('\n').length,5);
   assert.equal(translator('en')('phase.noDirectMac',{source:'Preview'}),'Preview: can’t read text directly.');
   assert.equal(translator('en')('phase.noDirect',{source:'Preview'}),'Preview: direct reading not available. You can turn on OCR.');
+});
+test('fix strings: exact copy in English and Italian',()=>{
+  const en=translator('en'),it=translator('it');
+  assert.equal(en('phase.noReaderMac'),'Text reading couldn’t start. Download YomiDesktop again and replace this copy.');
+  assert.equal(it('phase.noReaderMac'),'La lettura del testo non è partita. Scarica di nuovo YomiDesktop e sostituisci questa copia.');
+  assert.equal(en('setup.infoFail'),'YomiDesktop isn’t responding yet. Wait a moment, then press Next again.');
+  assert.equal(it('setup.infoFail'),'YomiDesktop non risponde ancora. Attendi un momento, poi premi di nuovo Avanti.');
+  assert.notEqual(en('phase.noReaderMac'),en('phase.noReader'));
+});
+test('screenProbeWanted: probe only when every precondition holds',()=>{
+  const ok={isMac:true,ocrEnabled:true,hasNative:true,nativeReady:true,screen:false,checking:false,shuttingDown:false};
+  assert.equal(core.screenProbeWanted(ok),true);
+  for(const bad of [{isMac:false},{ocrEnabled:false},{hasNative:false},{nativeReady:false},{screen:true},{screen:undefined},{checking:true},{shuttingDown:true}])
+    assert.equal(core.screenProbeWanted({...ok,...bad}),false,JSON.stringify(bad));
+});
+test('screenGrantStep: one restart per grant, only when it is safe',()=>{
+  const clear={armed:true,sameChild:true,nativeReady:true,screen:false,ocrEnabled:true,shuttingDown:false,busy:false};
+  const granted={error:null,out:'{"screen":true}'},denied={error:null,out:'{"screen":false}'};
+  for(const probe of [{error:new Error('x'),out:'{"screen":true}'},{error:null,out:'nope'},{error:null,out:'null'},{error:null,out:'5'},{error:null,out:''}])
+    for(const armed of [true,false])assert.deepEqual(core.screenGrantStep({...clear,armed},probe),{restart:false,armed},JSON.stringify(probe));
+  assert.deepEqual(core.screenGrantStep({...clear,armed:false},denied),{restart:false,armed:true},'screen:false re-arms');
+  assert.deepEqual(core.screenGrantStep(clear,denied),{restart:false,armed:true});
+  assert.deepEqual(core.screenGrantStep(clear,granted),{restart:true,armed:false},'armed and all clear: restart and disarm');
+  assert.deepEqual(core.screenGrantStep({...clear,armed:false},granted),{restart:false,armed:false},'disarmed: no restart');
+  for(const bad of [{sameChild:false},{nativeReady:false},{screen:true},{screen:undefined},{ocrEnabled:false},{shuttingDown:true},{busy:true}])
+    assert.deepEqual(core.screenGrantStep({...clear,...bad},granted),{restart:false,armed:true},JSON.stringify(bad));
+});
+test('nativeLifecycle: mac stops after three helpers that never got ready',()=>{
+  let s={failedSpawns:0,nativeFailed:false,isMac:true,shuttingDown:false};
+  const step=(event)=>{const r=core.nativeLifecycle(s,event);s={...s,failedSpawns:r.failedSpawns,nativeFailed:r.nativeFailed};return r;};
+  assert.deepEqual(step({kind:'exit',sawReady:false}),{failedSpawns:1,nativeFailed:false,restart:true,phaseKey:null});
+  assert.deepEqual(step({kind:'exit',sawReady:false}),{failedSpawns:2,nativeFailed:false,restart:true,phaseKey:null});
+  assert.deepEqual(step({kind:'exit',sawReady:false}),{failedSpawns:3,nativeFailed:true,restart:false,phaseKey:'phase.noReaderMac'});
+  assert.deepEqual(step({kind:'ready'}),{failedSpawns:0,nativeFailed:false,restart:false,phaseKey:null},'ready resets');
+});
+test('nativeLifecycle: ready resets the count; exits after ready are not counted',()=>{
+  const base={failedSpawns:0,nativeFailed:false,isMac:true,shuttingDown:false};
+  let s=base;for(const e of [{kind:'exit',sawReady:false},{kind:'exit',sawReady:false},{kind:'ready'}]){const r=core.nativeLifecycle(s,e);s={...s,failedSpawns:r.failedSpawns,nativeFailed:r.nativeFailed};}
+  assert.deepEqual(core.nativeLifecycle(s,{kind:'exit',sawReady:false}),{failedSpawns:1,nativeFailed:false,restart:true,phaseKey:null});
+  assert.deepEqual(core.nativeLifecycle({...base,failedSpawns:2},{kind:'exit',sawReady:true}),{failedSpawns:2,nativeFailed:false,restart:true,phaseKey:null},'a killed ready helper restarts, uncounted');
+  const frozen=Object.freeze({...base,failedSpawns:2});core.nativeLifecycle(frozen,{kind:'exit',sawReady:false});assert.equal(frozen.failedSpawns,2,'state is not mutated');
+});
+test('nativeLifecycle: spawn errors, Windows and shutdown',()=>{
+  const mac={failedSpawns:0,nativeFailed:false,isMac:true,shuttingDown:false},win={...mac,isMac:false};
+  assert.deepEqual(core.nativeLifecycle(mac,{kind:'error',pidDefined:false}),{failedSpawns:0,nativeFailed:true,restart:false,phaseKey:'phase.noReaderMac'});
+  assert.deepEqual(core.nativeLifecycle(win,{kind:'error',pidDefined:false}),{failedSpawns:0,nativeFailed:false,restart:false,phaseKey:'phase.noReader'});
+  assert.deepEqual(core.nativeLifecycle(mac,{kind:'error',pidDefined:true}),{failedSpawns:0,nativeFailed:false,restart:false,phaseKey:null},'a failed kill of a live helper changes nothing');
+  let s=win;for(let i=0;i<5;i++){const r=core.nativeLifecycle(s,{kind:'exit',sawReady:false});assert.equal(r.restart,true);assert.equal(r.nativeFailed,false);assert.equal(r.phaseKey,null);s={...s,failedSpawns:r.failedSpawns};}
+  for(const st of [mac,win])assert.equal(core.nativeLifecycle({...st,shuttingDown:true},{kind:'exit',sawReady:false}).restart,false);
+  assert.equal(core.nativeLifecycle({...mac,shuttingDown:true},{kind:'exit',sawReady:true}).restart,false);
+});
+test('trayInput: maps app state to the menu input',()=>{
+  const preferences={enabled:true,ocrEnabled:true,startAtLogin:false},status={native:true,permissions:{accessibility:true,screen:false}};
+  const base={preferences,status,engineReady:true,dbBusy:false,startupFailed:false,nativeFailed:false,fakePerms:null,keyLabel:'Shift'};
+  assert.deepEqual(core.trayInput(base),{enabled:true,ocrEnabled:true,installing:false,startAtLogin:false,keyLabel:'Shift',accessibility:true,screenRecording:false,starting:false,failed:false});
+  assert.equal(core.trayInput({...base,status:{...status,native:false}}).starting,true);
+  assert.equal(core.trayInput({...base,engineReady:false}).starting,true);
+  assert.equal(core.trayInput({...base,startupFailed:true}).failed,true);
+  assert.equal(core.trayInput({...base,nativeFailed:true}).failed,true);
+  assert.equal(core.trayInput({...base,status:{...status,setupProgress:{done:1}}}).installing,true);
+  assert.equal(core.trayInput({...base,dbBusy:true}).installing,true);
+  const fake=core.trayInput({...base,fakePerms:{accessibility:false,screen:true}});
+  assert.equal(fake.accessibility,false);assert.equal(fake.screenRecording,true);assert.equal(fake.enabled,true);assert.equal(fake.starting,false);
+  const none=core.trayInput({...base,status:{native:true}});assert.equal(none.accessibility,undefined);assert.equal(none.screenRecording,undefined);
+  assert.equal(core.trayModel(core.trayInput({...base,engineReady:false,status:{native:true}}),translator('en')).items[0].label,'Starting YomiDesktop…');
 });
