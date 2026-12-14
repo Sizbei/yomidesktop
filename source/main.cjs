@@ -205,7 +205,7 @@ async function showHint(text,pointer){
   let id=-1,pending=false;
   // The popup measures the text first; the window takes that size only if no newer press or hint came meanwhile.
   try{hidePopup();id=requestId;hintPending++;pending=true;
-    const size=await popup.webContents.executeJavaScript(`window.yomiDesktop.hint(${JSON.stringify(text)})`);hintPending--;pending=false;if(id!==requestId)return;
+    const size=await Promise.race([popup.webContents.executeJavaScript(`window.yomiDesktop.hint(${JSON.stringify(text)})`),new Promise((_,reject)=>setTimeout(()=>reject(new Error('hint-timeout')),3000))]);hintPending--;pending=false;if(id!==requestId)return;
     popup.setMinimumSize(1,1);popup.setBounds(hintPlace(size,pointer,screen.getDisplayNearestPoint(pointer).workArea));
     popup.showInactive();popup.moveTop();hintOpen=true;popupSession.hint(Math.min(4500,Math.max(2500,1500+60*text.length)));
   }catch(e){if(pending)hintPending--;log('hint-error',errorMessage(e));if(id===-1||id===requestId)hidePopup();}
@@ -231,8 +231,8 @@ async function lookup(raw){
   const id=++requestId;lastQueryKey=key;const started=Date.now();
   // A hint in the window goes away now, and on macOS a hidden window takes the popup's place and size before it renders (no old results in a hint-sized box).
   if(hintOpen){parkPopup();hintOpen=false;popupSession.clearHint();}
-  if(isMac&&!popup.isVisible()){const area0=screen.getDisplayNearestPoint(pointer).workArea;popup.setMinimumSize(280,180);popup.setBounds(placePopup(anchor,popupSize,area0));}
   try{
+    if(isMac&&!popup.isVisible()){const area0=screen.getDisplayNearestPoint(pointer).workArea;popup.setMinimumSize(280,180);popup.setBounds(placePopup(anchor,popupSize,area0));}
     // A lookup that never answers (database locked by an import from the options page, a stuck renderer) gives up
     // instead of leaving the press pending; hidePopup() in the catch also drops its late answer (requestId++).
     let timer;const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('lookup-timeout')),LOOKUP_TIMEOUT_MS);});
@@ -259,8 +259,8 @@ async function lookup(raw){
 function checkScreenGrant(){
   if(!screenProbeWanted({isMac,ocrEnabled:preferences.ocrEnabled,hasNative:Boolean(native),nativeReady:Boolean(status.native),screen:status.permissions?.screen,checking:screenChecking,shuttingDown}))return;
   screenChecking=true;const child=native;
-  execFile(path.join(__dirname,'native','TextProbe-mac'),['--status'],{timeout:3000},(error,out)=>{screenChecking=false;
-    const step=screenGrantStep({armed:screenRestartArmed,sameChild:native===child,nativeReady:Boolean(status.native),screen:status.permissions?.screen,ocrEnabled:preferences.ocrEnabled,shuttingDown,busy:Boolean(popupVisible()||hintOpen||hintPending||popupSession.active)},{error,out});
+  execFile(path.join(__dirname,'native','TextProbe-mac'),['--status'],{timeout:3000,killSignal:'SIGKILL'},(error,out)=>{screenChecking=false;
+    const step=screenGrantStep({armed:screenRestartArmed,sameChild:native===child,nativeReady:Boolean(status.native),screen:status.permissions?.screen,ocrEnabled:preferences.ocrEnabled,shuttingDown,busy:Boolean(popupVisible()||hintOpen||hintPending||popupSession.active||nativeBusySince)},{error,out});
     screenRestartArmed=step.armed;if(step.restart&&native===child){log('screen-granted','helper restart');helperProcess.killChild(child);}});
 }
 // F4/F7: the helper's lifecycle decisions come from nativeLifecycle; the flags change before setStatus (the menu skips unchanged menus).
@@ -483,7 +483,7 @@ else{
     if(verb==='counts')bridge('counts').then(c=>debugLog('debug-counts',JSON.stringify(c))).catch(e=>debugLog('debug-counts',errorMessage(e)));
     if(verb==='terms')bridge('terms',x||'').then(r=>debugLog('debug-terms',JSON.stringify((r?.dictionaryEntries||[]).slice(0,4).map(e=>[e.headwords?.[0]?.term,e.dictionaryEntries?.length??e.definitions?.length]))+' len '+r?.originalTextLength)).catch(e=>debugLog('debug-terms',errorMessage(e)));
     if(verb==='perms'){fakePerms=x==='real'?null:{accessibility:x==='1',screen:y==='1'};if(tray)refreshTray();}
-    if(verb==='hint'&&popupReady)showHint(t(x||'hint.screen'),screen.getCursorScreenPoint());
+    if(verb==='hint'&&isMac&&popupReady)showHint(t(x||'hint.screen'),screen.getCursorScreenPoint());
     if(verb==='hide')hidePopup();else if(verb==='scan')native?.stdin?.write(JSON.stringify({debugScan:{x:Number(x),y:Number(y)}})+'\n');});
   ipcMain.handle('desktop:command',handleCommand);
   ipcMain.on('desktop:close-popup',e=>{if(popup?.webContents===e.sender)hidePopup();});

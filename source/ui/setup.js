@@ -94,7 +94,7 @@ async function watchEngine(){
     if(my!==visit)return;
   }
 }
-const engineStuck=()=>engineError||Date.now()-step2Since>=ENGINE_GIVE_UP;
+const engineStuck=(from=step2Since)=>engineError||Date.now()-Math.max(step2Since,from)>=ENGINE_GIVE_UP;
 function renderDictionaries(){
   // Until the engine answers, nothing is locked and the line says it is starting.
   $('dict-total').textContent=t('setup.dictWait');
@@ -118,15 +118,19 @@ const tickedDictionaries=()=>[...document.querySelectorAll('#dict-list input:che
 // Resolves true to go on to the next step. Never traps: nothing ticked goes on at once, and after the note
 // (startup error or ~20 s without the engine) a second Next goes on without installing.
 async function installDictionaries(my){
-  if(!tickedDictionaries().length)return true;
+  // Without setup info the list is empty or stale: wait for it and show it before installing anything.
+  const hadInfo=Boolean(info);
+  if(hadInfo&&!tickedDictionaries().length)return true;
   if(!info?.engineReady){
     if(infoFailShown)return true;
+    const pressed=Date.now();
     while(!info?.engineReady){
       if(my!==visit)return false;
-      if(engineStuck()){infoFailShown=true;note(t('setup.infoFail'));return false;}
+      if(engineStuck(pressed)){infoFailShown=true;note(t('setup.infoFail'));return false;}
       await sleep(WAIT_TICK);
     }
     if(my!==visit)return false;
+    if(!hadInfo){renderDictionaries();return false;}
   }
   const ids=tickedDictionaries();
   if(!ids.length)return true;
