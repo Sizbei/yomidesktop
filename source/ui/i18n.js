@@ -25,7 +25,7 @@ en:{
   'phase.start':'Starting…','phase.ready':'Ready. Point at a word and press {key}','phase.restart':'Restarting the panel…',
   'phase.failed':'Lookup failed. Try again with {key}.','phase.installing':'Installing dictionaries… lookups resume when it’s done.','phase.noReader':'Windows text reading not available',
   'phase.noText':'No text recognized at this point.','phase.noDirect':'{source}: direct reading not available. You can turn on OCR.',
-  'ocr.ready':'Japanese, read on this Mac','ocr.unavailable':'Japanese OCR not available','ocr.off':'OCR off',
+  'ocr.ready':'Japanese, read on this computer','ocr.unavailable':'Japanese OCR not available','ocr.off':'OCR off',
   'anki.prepared':'Cards ready','anki.todo':'Not connected','anki.connected':'Connected','anki.notConnected':'Not connected','anki.connectedReady':'Connected, cards ready',
   'anki.openHint':'Open Anki and check AnkiConnect. ','anki.badDeck':'Invalid deck name','anki.version':'AnkiConnect version 6 is required.',
   'anki.missingModel':'Anki is missing the note type "{model}" used by Yomitan on Firefox.','anki.otherFields':'The note type "{model}" in Anki has different fields than expected.',

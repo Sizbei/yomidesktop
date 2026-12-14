@@ -23,6 +23,8 @@ try{preferences={...preferences,...JSON.parse(fs.readFileSync(preferencesFile,'u
 // Existing installs skip the setup wizard; a fresh install opens it.
 if(preferences.setupDone===undefined)preferences.setupDone=hadPreferences&&Boolean(preferences.ankiPrepared||fs.existsSync(path.join(data,'dictionary-import.json')));
 const scanKeys={shift:{code:0x10,label:'Shift',yomitan:'shift'},ctrl:{code:0x11,label:isMac?'Control':'Ctrl',yomitan:'ctrl'},alt:{code:0x12,label:isMac?'Option':'Alt',yomitan:'alt'}};
+// The key id the UI marks as in use; it follows the same fallback as scanKey().
+const scanKeyId=()=>preferences.scanKey==='custom'&&preferences.customKey?'custom':scanKeys[preferences.scanKey]?preferences.scanKey:'shift';
 const scanKey=()=>preferences.scanKey==='custom'&&preferences.customKey?{code:preferences.customKey.code,label:preferences.customKey.label,yomitan:null}:scanKeys[preferences.scanKey]||scanKeys.shift;
 const t=(key,vars)=>I18N.translator(preferences.language)(key,vars);
 const ankiText=key=>t(key||(preferences.ankiPrepared?'anki.prepared':'anki.todo'));
@@ -307,7 +309,7 @@ async function handleCommand(event,name,payload={}){
       // From 0.15 on the download is done and the import writes to the database (bridge.js importUrl).
       if(Number(payload.part)>=0.15)dbBusy=true;
       setStatus({setupProgress:{...status.setupProgress,part:Math.max(0,Math.min(1,Number(payload.part)||0))}});return true;}
-    case 'status':return {...status,ocr:ocrText(),scanKeyLabel:scanKey().label,scanKeyId:preferences.scanKey,preferences:{...preferences,ankiKey:undefined},version:app.getVersion()};
+    case 'status':return {...status,ocr:ocrText(),scanKeyLabel:scanKey().label,scanKeyId:scanKeyId(),preferences:{...preferences,ankiKey:undefined},version:app.getVersion()};
     case 'toggle':toggleEnabled(payload.enabled);return status;
     case 'ocr-toggle':preferences.ocrEnabled=Boolean(payload.enabled);savePrefs();sendOwnPids();setStatus({ocr:ocrText()});return true;
     case 'settings':openEnginePage(`chrome-extension://${extensionId}/settings.html`);return true;
@@ -364,7 +366,7 @@ async function handleCommand(event,name,payload={}){
       preferences.scanKey=next;savePrefs();sendOwnPids();
       const wanted=scanKey().yomitan;
       if(engineReady&&previous&&wanted&&previous!==wanted){const options=await bridge('options');for(const profile of options.profiles)for(const input of profile.options.scanning.inputs)if(input.include===previous)input.include=wanted;await bridge('setOptions',options);}
-      setStatus({...(engineReady?readyPhase():{}),scanKeyLabel:scanKey().label,scanKeyId:preferences.scanKey});return true;
+      setStatus({...(engineReady?readyPhase():{}),scanKeyLabel:scanKey().label,scanKeyId:scanKeyId()});return true;
     }
     case 'install-dictionaries':{
       if(!engineReady)throw new Error(t('err.starting'));

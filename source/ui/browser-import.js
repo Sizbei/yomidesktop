@@ -28,6 +28,7 @@ window.BrowserImport={
       const button=el('button',{type:'button',className:'secondary',textContent:t('bimport.copy')});
       const update=()=>{const c=chosen();note.textContent=t(c.hasSettings?'bimport.note':'bimport.noteNoSettings',{browser:c.browser});note.classList.remove('bad');};
       select.onchange=update;update();
+      if(s.state==='error'){note.textContent=t('bimport.err.'+(['no-space','changed','busy'].includes(s.code)?s.code:'failed'),{browser:chosen().browser});note.classList.add('bad');}
       button.onclick=async()=>{
         button.disabled=true;
         const r=await host.command('browser-import',{id:chosen().id,from}).catch(()=>({ok:false,code:'failed'}));

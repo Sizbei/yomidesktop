@@ -9,22 +9,22 @@ for(const input of document.querySelectorAll('input[name="key"]')){const kbd=inp
 let t=I18N.translator('en'),language='en';
 function setLanguage(next){
   language=I18N.strings[next]?next:'en';t=I18N.translator(language);document.documentElement.lang=language;document.title=t('setup.title');
-  I18N.apply(document,t);if(perms)renderPerms(perms);if(isMac)document.querySelector('[data-i18n="setup.autostart"]').textContent=t('setup.autostart.mac');$('language').value=language;$('language').setAttribute('aria-label',t('language'));if(info)show(current);
+  I18N.apply(document,t);if(perms)renderPerms(perms);if(isMac)document.querySelector('[data-i18n="setup.autostart"]').textContent=t('setup.autostart.mac');$('language').value=language;$('language').setAttribute('aria-label',t('language'));if(info)show(current,false);
 }
 $('language').replaceChildren(...Object.entries(I18N.languages).map(([code,name])=>new Option(name,code)));
 $('language').onchange=async()=>{const next=$('language').value;await host.command('set-language',{language:next}).catch(()=>{});await loadInfo().catch(()=>{});setLanguage(next);};
 
-function show(index){
+function show(index,navigate=true){
   current=index;steps.forEach((s,i)=>{s.hidden=i!==index;});
   pills.forEach((p,i)=>{p.classList.toggle('current',i===index-1);p.classList.toggle('done',i<index-1);if(i===index-1)p.setAttribute('aria-current','step');else p.removeAttribute('aria-current');});
   $('back').hidden=index===0;$('skip').hidden=index!==3;ankiButtons();
   $('next').textContent=t(index===2||(index===0&&installWanted())?'setup.install':index===3?'setup.prepare':index===4?'setup.finish':'setup.next');
   if(index===0){$('install-box').hidden=!info?.install;$('installed-note').hidden=!info?.justInstalled;}
-  $('nav-note').textContent='';
-  if(index===2){renderDictionaries();if(info?.engineReady)loadInfo().then(()=>{if(current===2&&!busy)renderDictionaries();}).catch(()=>{});}
+  if(!busy)$('nav-note').textContent='';
+  if(index===2&&!busy){renderDictionaries();if(info?.engineReady)loadInfo().then(()=>{if(current===2&&!busy)renderDictionaries();}).catch(()=>{});}
   if(index===4)$('final-key').textContent=keyLabel[selectedKey()]||info?.scanKeyLabel||'Shift';
   // Focus the step's heading so a screen reader announces the new step and reading starts at the top.
-  const heading=steps[index].querySelector('h2');heading.tabIndex=-1;heading.focus();
+  if(navigate){const heading=steps[index].querySelector('h2');heading.tabIndex=-1;heading.focus();}
 }
 function setBusy(value,note=''){busy=value;$('next').disabled=value;$('back').disabled=value;$('skip').disabled=value;$('close-setup').disabled=value;$('nav-note').textContent=note;if(!value&&document.activeElement===document.body)$('next').focus();}
 const installWanted=()=>Boolean(info?.install)&&$('install-app').checked;
@@ -130,6 +130,6 @@ function renderPerms(p){
   const welcome=document.querySelector('[data-i18n-html^="setup.welcomeP2"]');if(welcome)welcome.innerHTML=t(missing?'setup.welcomeP2.mac':'setup.welcomeP2');
 }
 host.command('status').then(s=>renderPerms(s.permissions)).catch(()=>{});
-host.onStatus(s=>{renderPerms(s.permissions);if(s.browserImport!==browserStatus){browserStatus=s.browserImport;renderBrowserImport();}if(s.installProgress!==undefined&&busy&&current===0){$('install-bar').value=s.installProgress;$('install-status').textContent=t('setup.installing',{pct:s.installProgress});}const p=s.setupProgress;if(p&&current===2){const part=p.part||0;$('dict-bar').value=Math.round((p.index+part)*100);const text=t(part<0.15?'setup.dictDownloading':'setup.dictProgress',{title:p.title,i:p.index+1,n:p.total});if($('dict-status').textContent!==text){$('dict-status').className='';$('dict-status').textContent=text;}}});
+host.onStatus(s=>{renderPerms(s.permissions);if(s.browserImport!==browserStatus){browserStatus=s.browserImport;renderBrowserImport();}if(s.installProgress!==undefined&&busy&&current===0){$('install-bar').value=s.installProgress;$('install-status').textContent=t('setup.installing',{pct:s.installProgress});}const p=s.setupProgress;if(p&&current===2){const part=p.part||0;$('dict-bar').value=Math.round((p.index+part)*100);const text=t(part<0.15?'setup.dictDownloading':'setup.dictProgress',{title:p.title,i:p.index+1,n:p.total});$('dict-status').className='';if($('dict-status').textContent!==text)$('dict-status').textContent=text;}});
 setLanguage('en');
 loadInfo().then(i=>{setLanguage(i.language);show(0);}).catch(()=>show(0));

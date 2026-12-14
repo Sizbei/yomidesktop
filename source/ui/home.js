@@ -16,9 +16,9 @@ function update(s){
   $('loading').classList.toggle('done',loaded);for(const e of document.querySelectorAll('header,main'))e.inert=!loaded;$('loading-text').textContent=t(s.total?'loading.import':'loading');
   $('progress').hidden=!s.total||s.imported>=s.total;$('progress').max=s.total||1;$('progress').value=s.imported;
   // The ready message is already the big title: the status line only shows problems or news.
-  $('status').textContent=s.error||!s.ready?s.phase:'';$('status').classList.toggle('error',Boolean(s.error));
+  $('status').textContent=s.error||!s.ready?s.phase:'';$('status').classList.toggle('error',Boolean(s.error)||s.phaseKey==='phase.failed');
   // macOS: without Accessibility the key does nothing, so say that under the title instead of a silent "On".
-  const needsAccess=Boolean(s.permissions&&!s.permissions.accessibility&&!s.error);if(needsAccess)$('status').textContent=t('perm.first');$('status').classList.toggle('warn',needsAccess);
+  const needsAccess=Boolean(s.permissions&&!s.permissions.accessibility&&!s.error&&s.ready);if(needsAccess)$('status').textContent=t('perm.first');$('status').classList.toggle('warn',needsAccess);
   $('toggle').checked=Boolean(s.enabled);$('toggle-label').textContent=t(s.enabled?'on':'paused');document.body.classList.toggle('paused',!s.enabled);
   // The count sits in the section title; the line below only speaks when there is nothing to count.
   $('dictionary-count').textContent=s.dictionaries.length?t('dict.count',{n:s.dictionaries.length}):'';
@@ -47,7 +47,7 @@ const renderBrowserImport=()=>{BrowserImport.render($('browser-import'),{list:br
 async function loadBrowserList(){browserList=await host.command('browser-import-list').catch(()=>[]);renderBrowserImport();}
 loadBrowserList();addEventListener('focus',loadBrowserList);
 $('import-open').onclick=()=>host.command('open-backup').catch(()=>{});
-$('dict-repair-button').onclick=()=>{$('dict-repair-button').hidden=true;$('dict-repair-text').focus();host.command('repair-dictionaries').catch(()=>{});};
+$('dict-repair-button').onclick=()=>{$('dict-repair-button').hidden=true;$('dict-repair-text').focus();host.command('repair-dictionaries').catch(e=>{$('dict-repair-button').hidden=false;$('dict-repair-text').textContent=e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/,'');});};
 $('toggle').onchange=()=>host.command('toggle',{enabled:$('toggle').checked});
 const closeKeyMenu=(refocus)=>{$('key-menu').hidden=true;$('key-capture').hidden=true;$('key-label').setAttribute('aria-expanded','false');removeEventListener('keydown',captureKey,true);removeEventListener('mousedown',captureMouse,true);if(refocus)$('key-label').focus();};
 $('key-label').onclick=()=>{if($('key-menu').hidden){$('key-menu').hidden=false;$('key-label').setAttribute('aria-expanded','true');}else closeKeyMenu();};
@@ -58,7 +58,7 @@ const keyNames={en:{' ':'Space',CapsLock:'Caps Lock',Enter:'Enter',Delete:'Del',
 const commonKeys={Tab:'Tab',Backspace:'Backspace',Insert:'Ins',Home:'Home',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→',ContextMenu:'Menu',Meta:'Windows'};
 function captureKey(e){
   // Shift, Control and Option have their own buttons; pressed alone here they are usually a screen reader or a slip.
-  if(['Shift','Control','Alt'].includes(e.key))return;
+  if(['Shift','Control','Alt'].includes(e.key)||(e.key==='Meta'&&/Macintosh/.test(navigator.userAgent)))return;
   e.preventDefault();e.stopPropagation();
   if(e.key==='Escape'){closeKeyMenu(true);return;}
   const label=keyNames[language][e.key]||commonKeys[e.key]||(e.key.length===1?e.key.toUpperCase():e.key);
@@ -67,6 +67,7 @@ function captureKey(e){
 // Middle and side mouse buttons (Windows codes 4, 5, 6).
 const mouseButtons={1:[0x04,'mouse.middle'],3:[0x05,'mouse.back'],4:[0x06,'mouse.forward']};
 function captureMouse(e){
+  if(e.button===0&&!e.target.closest?.('#key-menu')){closeKeyMenu();return;}
   const button=mouseButtons[e.button];if(!button)return;
   e.preventDefault();e.stopPropagation();
   host.command('set-key',{key:'custom',code:button[0],label:t(button[1])}).catch(()=>{}).finally(()=>closeKeyMenu(true));
