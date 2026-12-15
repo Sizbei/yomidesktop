@@ -1,4 +1,4 @@
-// UX test battery: 132 cases (ids 1-2 and 22-151; 3-21 retired) run against the real ui/ pages with the stateful fake host (stub.js).
+// UX test battery: 133 cases (ids 1-2 and 22-153; 3-21 retired) run against the real ui/ pages with the stateful fake host (stub.js).
 // window.__runUX(ids?,{layout}) runs this page's cases and returns [{id,name,pass,detail,ctx}]; every case starts from
 // the same host state (snapshot/restore). window.__runLayout() runs the layout check for this window size.
 // window.__sweep(contexts?) loads each {page,query,w,h} in a w x h iframe and runs everything there.
@@ -218,6 +218,8 @@ add(150,'flow','setup','F10: loading the setup info never changes Start at login
 add(151,'flow','setup','F9: Next follows a language change while the setup info is missing',()=>failing('info',async()=>{info=null;await show(1);await flipLang(other);const got=$('next').textContent,want=I18N.translator(other)('setup.next');await flipLang(lang);return got===want||'Next says "'+got+'"';}));
 
 add(152,'flow','setup','F11: Install with an empty list (setup info never arrived) does not skip every dictionary',async()=>{const from=cmds().length;stub.fail.add('info');try{info=null;await show(2);$('dict-list').replaceChildren();$('next').click();await wait(800);const held=stepNow()===2;stub.fail.delete('info');await wait(1500);const listed=$('dict-list').children.length>0;return held&&listed&&stepNow()===2&&!since(from,'install-dictionaries').length||'held '+held+' listed '+listed+' step '+stepNow()+' installs '+since(from,'install-dictionaries').length;}finally{stub.fail.delete('info');}});
+
+add(153,'flow','setup','F11: Back during a pending Install stops its wait (no "not responding" note later on step 1)',()=>failing('info',async()=>{window.__setupGiveUpMs=600;try{await show(2);info={...info,engineReady:false};if(!document.querySelector('#dict-list input:checked:not(:disabled)'))document.querySelector('#dict-list input:not(:disabled)').checked=true;$('next').click();await wait(200);$('back').click();await wait(1200);const n=$('nav-note').textContent;return stepNow()===1&&n!==T('setup.infoFail')||'step '+stepNow()+' note "'+n+'"';}finally{delete window.__setupGiveUpMs;}}));
 
 window.__UX=C;
 // Each case starts from the same host state and page: restore the stub, close menus, put back language and step.

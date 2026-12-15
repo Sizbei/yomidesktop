@@ -1,6 +1,6 @@
 # UI test battery
 
-132 cases (ids 1-2 and 22-151; 3-21 are retired) that run against the real `ui/` pages in a browser, with a
+133 cases (ids 1-2 and 22-153; 3-21 are retired) that run against the real `ui/` pages in a browser, with a
 fake `desktopHost` (`stub.js`) that follows `main.cjs`: the same status shape (`phase`, `phaseKey`, `phaseVars`,
 `ready`, `error`), the same command results, and IPC-style rejections. It records every command the page sends
 in `window.__commands`.

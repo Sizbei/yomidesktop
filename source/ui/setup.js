@@ -94,7 +94,8 @@ async function watchEngine(){
     if(my!==visit)return;
   }
 }
-const engineStuck=(from=step2Since)=>engineError||Date.now()-Math.max(step2Since,from)>=ENGINE_GIVE_UP;
+// The UI battery shortens the give-up with window.__setupGiveUpMs; the app never sets it.
+const engineStuck=(from=step2Since)=>engineError||Date.now()-Math.max(step2Since,from)>=(window.__setupGiveUpMs||ENGINE_GIVE_UP);
 function renderDictionaries(){
   // Until the engine answers, nothing is locked and the line says it is starting.
   $('dict-total').textContent=t('setup.dictWait');
