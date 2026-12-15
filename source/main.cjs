@@ -484,6 +484,7 @@ else{
     if(verb==='terms')bridge('terms',x||'').then(r=>debugLog('debug-terms',JSON.stringify((r?.dictionaryEntries||[]).slice(0,4).map(e=>[e.headwords?.[0]?.term,e.dictionaryEntries?.length??e.definitions?.length]))+' len '+r?.originalTextLength)).catch(e=>debugLog('debug-terms',errorMessage(e)));
     if(verb==='perms'){fakePerms=x==='real'?null:{accessibility:x==='1',screen:y==='1'};if(tray)refreshTray();}
     if(verb==='hint'&&isMac&&popupReady)showHint(t(x||'hint.screen'),screen.getCursorScreenPoint());
+    if(verb==='tray')debugLog('debug-tray',lastTrayJson);
     if(verb==='hide')hidePopup();else if(verb==='scan')native?.stdin?.write(JSON.stringify({debugScan:{x:Number(x),y:Number(y)}})+'\n');});
   ipcMain.handle('desktop:command',handleCommand);
   ipcMain.on('desktop:close-popup',e=>{if(popup?.webContents===e.sender)hidePopup();});
