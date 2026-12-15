@@ -22,7 +22,7 @@ en:{
   'note.close':'Closing this window keeps the dictionary running.',
   'note.ocr':'Text is read directly when the app allows it. Otherwise OCR reads the Japanese on screen, in images and chat apps too. Blurry characters can come out wrong.',
   // Status (main process)
-  'phase.start':'Starting…','phase.ready':'Ready. Point at a word and press {key}','phase.restart':'Restarting the panel…',
+  'phase.start':'Starting…','phase.startFailed':'YomiDesktop couldn’t start. Quit it and open it again.','phase.ready':'Ready. Point at a word and press {key}','phase.restart':'Restarting the panel…',
   'phase.failed':'Lookup failed. Try again with {key}.','phase.installing':'Installing dictionaries… lookups resume when it’s done.','phase.noReader':'Windows text reading not available','phase.noReaderMac':'Text reading couldn’t start. Download YomiDesktop again and replace this copy.',
   'phase.noText':'No text recognized at this point.','phase.noDirect':'{source}: direct reading not available. You can turn on OCR.','phase.noDirectMac':'{source}: can’t read text directly.','status.turnOnOcr':'Turn on OCR',
   'ocr.ready':'Japanese, read on this computer','ocr.unavailable':'Japanese OCR not available','ocr.off':'OCR off',
@@ -87,7 +87,7 @@ it:{
   'promo':'Ripassa la grammatica giapponese con Pera Pera, per Android','promo.title':'Apre Google Play. Dall’autore di YomiDesktop',
   'note.close':'Chiudere questa finestra lascia il dizionario attivo.',
   'note.ocr':'Il testo si legge direttamente quando l’app lo permette. Altrimenti l’OCR legge il giapponese sullo schermo, anche nelle immagini e nelle chat. I caratteri poco nitidi possono uscire sbagliati.',
-  'phase.start':'Avvio…','phase.ready':'Pronto. Punta una parola e premi {key}','phase.restart':'Riavvio del pannello…',
+  'phase.start':'Avvio…','phase.startFailed':'YomiDesktop non è riuscito ad avviarsi. Esci e riaprilo.','phase.ready':'Pronto. Punta una parola e premi {key}','phase.restart':'Riavvio del pannello…',
   'phase.failed':'Ricerca non riuscita. Riprova con {key}.','phase.installing':'Installazione dei dizionari… le ricerche riprendono alla fine.','phase.noReader':'Lettura Windows non disponibile','phase.noReaderMac':'La lettura del testo non è partita. Scarica di nuovo YomiDesktop e sostituisci questa copia.',
   'phase.noText':'Nessun testo riconosciuto in questo punto.','phase.noDirect':'{source}: lettura diretta non disponibile. Puoi attivare l’OCR.','phase.noDirectMac':'{source}: il testo non si legge direttamente.','status.turnOnOcr':'Attiva l’OCR',
   'ocr.ready':'Giapponese, letto su questo computer','ocr.unavailable':'OCR giapponese non disponibile','ocr.off':'OCR disattivato',

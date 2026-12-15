@@ -1,7 +1,7 @@
 // Stateful fake desktopHost that follows main.cjs: same status shape (phase/phaseKey/phaseVars/ready/error), same
 // command results, IPC-style rejections. Query: state=ready|perms|broken|nodicts|loading|paused|repairing|crashed,
 // lang=it, mac=1, fail=anki,dict,repair, engine=slow. window.__stub.snapshot()/restore() isolate test cases.
-// __stub.fail may also get info/infohang/infolate live (cases only).
+// __stub.fail may also get info/infohang/infolate/dictreject live (cases only).
 (function(){
 const q=new URLSearchParams(location.search);
 const isMac=q.get('mac')==='1';
@@ -41,7 +41,7 @@ const setupInfo=()=>({install:null,justInstalled:false,scanKey:prefs.scanKey,sca
  dictionaries:suggested.map(d=>({...d,kind:tr('kind.'+d.kind),about:tr('about.'+d.id),installed:engineReady()&&flags.installed.includes(d.id)})),
  engineReady:engineReady(),ankiServer:prefs.ankiServer,ankiDeck:prefs.ankiDeck,ankiAutoMeaning:prefs.ankiAutoMeaning,ankiPrepared:prefs.ankiPrepared,startAtLogin:prefs.startAtLogin});
 function install(ids){
- if(!engineReady())throw ipcError(tr('err.starting'));
+ if(!engineReady()||fail.has('dictreject'))throw ipcError(tr('err.starting'));
  const wanted=suggested.filter(d=>ids.includes(d.id));
  return later(150,()=>{const results=wanted.map(d=>fail.has('dict')?{id:d.id,ok:false,message:'Failed to fetch'}:{id:d.id,ok:true});
   for(const r of results)if(r.ok&&!flags.installed.includes(r.id))flags.installed.push(r.id);

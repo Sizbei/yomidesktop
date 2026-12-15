@@ -143,7 +143,7 @@ async function installDictionaries(my){
     const failed=results.filter(r=>!r.ok);$('dict-bar').value=ids.length*100;
     if(failed.length){$('dict-status').textContent=t('setup.dictSomeFailed',{n:failed.length});$('dict-status').className='bad';return false;}
     $('dict-status').textContent=t('setup.dictDone');$('dict-status').className='good';return true;
-  }catch(e){$('dict-status').textContent=e.message;$('dict-status').className='bad';return false;}
+  }catch(e){$('dict-status').textContent=e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/,'');$('dict-status').className='bad';return false;}
   finally{setBusy(false);}
 }
 // Until Anki answers, Skip is the main action on the Anki step; Prepare cards only leads somewhere once it does.

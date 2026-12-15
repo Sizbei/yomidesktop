@@ -329,14 +329,34 @@ test('nativeLifecycle: mac stops after three helpers that never got ready',()=>{
   assert.deepEqual(step({kind:'exit',sawReady:false}),{failedSpawns:1,nativeFailed:false,restart:true,phaseKey:null});
   assert.deepEqual(step({kind:'exit',sawReady:false}),{failedSpawns:2,nativeFailed:false,restart:true,phaseKey:null});
   assert.deepEqual(step({kind:'exit',sawReady:false}),{failedSpawns:3,nativeFailed:true,restart:false,phaseKey:'phase.noReaderMac'});
-  assert.deepEqual(step({kind:'ready'}),{failedSpawns:0,nativeFailed:false,restart:false,phaseKey:null},'ready resets');
+  assert.deepEqual(step({kind:'ready'}),{failedSpawns:3,nativeFailed:false,restart:false,phaseKey:null},'ready clears the failed flag but keeps the count');
 });
-test('nativeLifecycle: ready resets the count; exits after ready are not counted',()=>{
+test('nativeLifecycle: ready alone does not reset the count; a long-running helper does',()=>{
   const base={failedSpawns:0,nativeFailed:false,isMac:true,shuttingDown:false};
-  let s=base;for(const e of [{kind:'exit',sawReady:false},{kind:'exit',sawReady:false},{kind:'ready'}]){const r=core.nativeLifecycle(s,e);s={...s,failedSpawns:r.failedSpawns,nativeFailed:r.nativeFailed};}
-  assert.deepEqual(core.nativeLifecycle(s,{kind:'exit',sawReady:false}),{failedSpawns:1,nativeFailed:false,restart:true,phaseKey:null});
-  assert.deepEqual(core.nativeLifecycle({...base,failedSpawns:2},{kind:'exit',sawReady:true}),{failedSpawns:2,nativeFailed:false,restart:true,phaseKey:null},'a killed ready helper restarts, uncounted');
+  assert.deepEqual(core.nativeLifecycle({...base,failedSpawns:2},{kind:'ready'}),{failedSpawns:2,nativeFailed:false,restart:false,phaseKey:null});
+  assert.deepEqual(core.nativeLifecycle({...base,failedSpawns:2},{kind:'exit',sawReady:true,ranMs:core.NATIVE_STABLE_MS}),{failedSpawns:0,nativeFailed:false,restart:true,phaseKey:null},'a helper that stayed up restarts and resets');
   const frozen=Object.freeze({...base,failedSpawns:2});core.nativeLifecycle(frozen,{kind:'exit',sawReady:false});assert.equal(frozen.failedSpawns,2,'state is not mutated');
+});
+test('nativeLifecycle: mac gives up after three helpers that die soon after ready',()=>{
+  let s={failedSpawns:0,nativeFailed:false,isMac:true,shuttingDown:false};
+  const step=(event)=>{const r=core.nativeLifecycle(s,event);s={...s,failedSpawns:r.failedSpawns,nativeFailed:r.nativeFailed};return r;};
+  const crash={kind:'exit',sawReady:true,ranMs:core.NATIVE_STABLE_MS-1};
+  step({kind:'ready'});assert.deepEqual(step(crash),{failedSpawns:1,nativeFailed:false,restart:true,phaseKey:null});
+  step({kind:'ready'});assert.deepEqual(step(crash),{failedSpawns:2,nativeFailed:false,restart:true,phaseKey:null});
+  step({kind:'ready'});assert.deepEqual(step(crash),{failedSpawns:3,nativeFailed:true,restart:false,phaseKey:'phase.noReaderMac'});
+});
+test('nativeLifecycle: an exit after ready with unknown ranMs counts as short',()=>{
+  const r=core.nativeLifecycle({failedSpawns:0,nativeFailed:false,isMac:true,shuttingDown:false},{kind:'exit',sawReady:true});
+  assert.equal(r.failedSpawns,1);
+});
+test('nativeLifecycle: an intended exit restarts without counting; after a long run it resets',()=>{
+  const st={failedSpawns:2,nativeFailed:false,isMac:true,shuttingDown:false};
+  assert.deepEqual(core.nativeLifecycle(st,{kind:'exit',sawReady:true,ranMs:3000,intended:true}),{failedSpawns:2,nativeFailed:false,restart:true,phaseKey:null});
+  assert.deepEqual(core.nativeLifecycle(st,{kind:'exit',sawReady:true,ranMs:core.NATIVE_STABLE_MS,intended:true}),{failedSpawns:0,nativeFailed:false,restart:true,phaseKey:null});
+});
+test('nativeLifecycle: Windows keeps restarting after short-lived helpers',()=>{
+  let s={failedSpawns:0,nativeFailed:false,isMac:false,shuttingDown:false};
+  for(let i=0;i<5;i++){const r=core.nativeLifecycle(s,{kind:'exit',sawReady:true,ranMs:100});assert.equal(r.restart,true);assert.equal(r.nativeFailed,false);s={...s,failedSpawns:r.failedSpawns};}
 });
 test('nativeLifecycle: spawn errors, Windows and shutdown',()=>{
   const mac={failedSpawns:0,nativeFailed:false,isMac:true,shuttingDown:false},win={...mac,isMac:false};
@@ -361,4 +381,8 @@ test('trayInput: maps app state to the menu input',()=>{
   assert.equal(fake.accessibility,false);assert.equal(fake.screenRecording,true);assert.equal(fake.enabled,true);assert.equal(fake.starting,false);
   const none=core.trayInput({...base,status:{native:true}});assert.equal(none.accessibility,undefined);assert.equal(none.screenRecording,undefined);
   assert.equal(core.trayModel(core.trayInput({...base,engineReady:false,status:{native:true}}),translator('en')).items[0].label,'Starting YomiDesktop…');
+});
+test('macKeySupported: keys the mac helper has no code for are refused, the rest pass',()=>{
+  for(const code of [0x41,0x20,0x70,0x83,0x60,0x69,0x6A,0x6F,0x0C,0x2D,0x10,0x5B,0xA5,0xBA,0xC0,0xDB,0xDE,4,5,6])assert.equal(core.macKeySupported(code),true,`0x${code.toString(16)}`);
+  for(const code of [0,3,0x07,0x0A,0x13,0x15,0x1B,0x1F,0x2C,0x2F,0x3A,0x40,0x5E,0x6C,0x84,0x9F,0xA6,0xB9,0xC1,0xDA,0xDF,0xFE,255,1.5,NaN,'65'])assert.equal(core.macKeySupported(code),false,String(code));
 });

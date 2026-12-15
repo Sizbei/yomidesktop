@@ -58,15 +58,17 @@ function screenGrantStep({armed,sameChild,nativeReady,screen,ocrEnabled,shutting
 // F4/F7 (E2): the helper's lifecycle. On macOS three helpers in a row that exit before 'ready' stop the restarts;
 // a spawn error (no pid) never restarts. Windows keeps restarting on every exit.
 const NATIVE_MAX_FAILED_SPAWNS=3;
+const NATIVE_STABLE_MS=30000; // a helper that dies sooner than this after 'ready' counts as a failed start
 function nativeLifecycle({failedSpawns,nativeFailed,isMac,shuttingDown},event){
   const same={failedSpawns,nativeFailed,restart:false,phaseKey:null};
-  if(event?.kind==='ready')return {failedSpawns:0,nativeFailed:false,restart:false,phaseKey:null};
+  if(event?.kind==='ready')return {...same,nativeFailed:false};
   if(event?.kind==='error'){
     if(event.pidDefined)return same;
     return {failedSpawns,nativeFailed:isMac?true:nativeFailed,restart:false,phaseKey:isMac?'phase.noReaderMac':'phase.noReader'};
   }
   if(event?.kind!=='exit'||shuttingDown)return same;
-  if(event.sawReady)return {...same,restart:true};
+  if(event.intended)return {...same,failedSpawns:event.sawReady&&event.ranMs>=NATIVE_STABLE_MS?0:failedSpawns,restart:true};
+  if(event.sawReady&&event.ranMs>=NATIVE_STABLE_MS)return {...same,failedSpawns:0,restart:true};
   const count=failedSpawns+1;
   if(isMac&&count>=NATIVE_MAX_FAILED_SPAWNS)return {failedSpawns:count,nativeFailed:true,restart:false,phaseKey:'phase.noReaderMac'};
   return {failedSpawns:count,nativeFailed,restart:true,phaseKey:null};
@@ -99,4 +101,8 @@ function trayModel(input,t){
   ];
   return {tooltip:state,items};
 }
-module.exports={clamp,placePopup,validateSource,contained,localAnkiUrl,safeInside,hintFor,hintPlace,screenProbeWanted,screenGrantStep,nativeLifecycle,trayInput,trayModel};
+// Virtual-key codes TextProbe.swift (vkToMac, scanKey) cannot turn into a macOS key: such a scan key would never fire.
+// Keep in step with that table.
+const MAC_UNMAPPED_KEYS=[[0x07,0x07],[0x0A,0x0B],[0x0E,0x0F],[0x13,0x13],[0x15,0x1F],[0x29,0x2C],[0x2F,0x2F],[0x3A,0x40],[0x5E,0x5F],[0x6C,0x6C],[0x84,0x9F],[0xA6,0xB9],[0xC1,0xDA],[0xDF,0xFE]];
+const macKeySupported=(code)=>Number.isInteger(code)&&code>=4&&code<=254&&!MAC_UNMAPPED_KEYS.some(([from,to])=>code>=from&&code<=to);
+module.exports={clamp,placePopup,validateSource,contained,localAnkiUrl,safeInside,hintFor,hintPlace,screenProbeWanted,screenGrantStep,nativeLifecycle,NATIVE_STABLE_MS,macKeySupported,trayInput,trayModel};

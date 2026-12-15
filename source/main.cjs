@@ -2,7 +2,7 @@
 'use strict';
 const {app,BrowserWindow,session,ipcMain,screen,Tray,Menu,nativeImage,dialog,shell,globalShortcut}=require('electron');
 const fs=require('node:fs');const fsp=fs.promises;const path=require('node:path');const crypto=require('node:crypto');const {spawn,execFile}=require('node:child_process');const readline=require('node:readline');
-const {placePopup,validateSource,contained,localAnkiUrl,safeInside,hintFor,hintPlace,screenProbeWanted,screenGrantStep,nativeLifecycle,trayInput,trayModel}=require('./core.cjs');
+const {placePopup,validateSource,contained,localAnkiUrl,safeInside,hintFor,hintPlace,screenProbeWanted,screenGrantStep,nativeLifecycle,macKeySupported,trayInput,trayModel}=require('./core.cjs');
 const anki=require('./anki.cjs');
 const {suggestedDictionaries,installedIds,emptyDictionaries,repairableDictionaries,ankiLinks}=require('./setup.cjs');
 const {PopupSession}=require('./popup-session.cjs');
@@ -14,12 +14,16 @@ const root=process.env.YOMIDESKTOP_ROOT||(app.isPackaged?path.dirname(process.ex
 const isMac=process.platform==='darwin';
 // macOS: never write inside the signed .app bundle (breaks the seal and the permission grants).
 const data=process.env.YOMIDESKTOP_DATA||(isMac&&app.isPackaged?path.join(app.getPath('appData'),'YomiDesktop'):path.join(root,'data'));fs.mkdirSync(data,{recursive:true});
+// Tests swap in a stand-in helper; never in a packaged app.
+const macHelper=(!app.isPackaged&&process.env.YOMIDESKTOP_DEBUG&&process.env.YOMIDESKTOP_HELPER)||path.join(__dirname,'native','TextProbe-mac');
 app.setName('YomiDesktop');app.setPath('userData',path.join(data,'profile'));
 const testMode=process.argv.includes('--self-test');
 let preferences={language:'en',scanKey:'shift',enabled:true,ocrEnabled:true,ankiServer:'http://127.0.0.1:8765',ankiKey:'',ankiDeck:'Yomitan',startAtLogin:false};
 const preferencesFile=path.join(data,'preferences.json');
 const hadPreferences=fs.existsSync(preferencesFile);
 try{preferences={...preferences,...JSON.parse(fs.readFileSync(preferencesFile,'utf8'))};}catch{}
+// A saved key the mac helper has no code for would never scan: fall back to Shift.
+if(isMac&&preferences.scanKey==='custom'&&!macKeySupported(preferences.customKey?.code))preferences={...preferences,scanKey:'shift'};
 // Existing installs skip the setup wizard; a fresh install opens it.
 if(preferences.setupDone===undefined)preferences.setupDone=hadPreferences&&Boolean(preferences.ankiPrepared||fs.existsSync(path.join(data,'dictionary-import.json')));
 const scanKeys={shift:{code:0x10,label:'Shift',yomitan:'shift'},ctrl:{code:0x11,label:isMac?'Control':'Ctrl',yomitan:'ctrl'},alt:{code:0x12,label:isMac?'Option':'Alt',yomitan:'alt'}};
@@ -30,7 +34,7 @@ const t=(key,vars)=>I18N.translator(preferences.language)(key,vars);
 const ankiText=key=>t(key||(preferences.ankiPrepared?'anki.prepared':'anki.todo'));
 const ocrText=()=>!preferences.ocrEnabled?t('ocr.off'):status.ocrAvailable===undefined?t('ocr.preparing'):t(status.ocrAvailable?'ocr.ready':'ocr.unavailable');
 // Status messages remember their key, so they can be shown again in another language.
-const phase=(key,vars={})=>({phase:t(key,vars),phaseKey:key,phaseVars:vars,ready:key==='phase.ready',error:false});
+const phase=(key,vars={})=>({phase:t(key,vars),phaseKey:key,phaseVars:vars,ready:key==='phase.ready',error:key==='phase.startFailed'});
 const readyPhase=()=>phase('phase.ready',{key:scanKey().label});
 const ocrTitle=()=>{if(popupReady)popup.webContents.executeJavaScript(`document.getElementById('desktop-ocr').title=${JSON.stringify(t('popup.ocr'))}`).catch(()=>{});};
 const savePrefs=()=>{const tmp=preferencesFile+'.tmp';fs.writeFileSync(tmp,JSON.stringify(preferences,null,2));fs.renameSync(tmp,preferencesFile);};
@@ -39,12 +43,12 @@ let status={language:preferences.language,enabled:preferences.enabled,ocrEnabled
 let popupSize={width:400,height:250},scanLength=16,contextExtent=200,requestId=0,lastQueryKey='',lastCursor={x:0,y:0};
 let nativeBusySince=0,watchdog,permissionPoll,vlcBridge,lastSourcePid=0,lastSourceWindow=0,lastUnsupported='';
 // macOS: the Screen Recording re-check (F1), helpers that never start (F4) and debug-only fake permissions for the menu (F12).
-let screenChecking=false,screenRestartArmed=true,hintPending=0,failedSpawns=0,nativeFailed=false,startupFailed=false,fakePerms=null;
+let screenChecking=false,screenRestartArmed=true,hintPending=0,failedSpawns=0,nativeFailed=false,intendedKill=null,startupFailed=false,fakePerms=null;
 const ownerRequests=new Map();
 Object.assign(status,phase('phase.start'),{anki:ankiText()});
 const popupSession=new PopupSession({visible:()=>popupVisible(),bounds:()=>popup.getBounds(),close:()=>hidePopup()});
 const logFile=path.join(data,'diagnostics.log');
-function log(event,details=''){fs.appendFileSync(logFile,`${new Date().toISOString()} ${event} ${String(details).slice(0,1200)}\n`);}
+function log(event,details=''){try{fs.appendFileSync(logFile,`${new Date().toISOString()} ${event} ${String(details).slice(0,1200)}\n`);}catch{/* a full disk must not stop the app: there is nowhere left to report it */}}
 function setStatus(update){if(update.dictionaries)update={...update,repairable:repairableDictionaries(update.dictionaries).map(d=>d.title)};Object.assign(status,update);if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('desktop:status',status);if(tray)refreshTray();}
 function errorMessage(e){return e?.message||String(e);}
 function trustedWindow(e){return [mainWindow,popup,engine,...BrowserWindow.getAllWindows()].some(w=>w&&!w.isDestroyed()&&w.webContents===e.sender&&(/^(file:|chrome-extension:)/.test(e.sender.getURL())));}
@@ -200,14 +204,14 @@ const popupVisible=()=>Boolean(popupOpen&&popup&&!popup.isDestroyed());
 // macOS keeps windows on screen, so there the popup is really hidden (a panel still takes clicks after showInactive).
 function parkPopup(){if(isMac){popup.hide();return;}const b=popup.getBounds();popup.setBounds({x:-32000,y:-32000,width:b.width,height:b.height});}
 function hidePopup(){const hinted=hintOpen||popupSession.hintShowing;popupSession.reset();requestId++;lastQueryKey='';if(popup&&!popup.isDestroyed()&&(popupOpen||hinted)){popupOpen=false;parkPopup();}hintOpen=false;vlcBridge?.release();}
-function offerHint(event,pointer){if(!isMac||!popupReady)return;const hint=hintFor(event,{ocrEnabled:preferences.ocrEnabled},hintsSeen);if(!hint)return;hintsSeen.add(hint.key);showHint(t(hint.textKey),pointer);}
-async function showHint(text,pointer){
+function offerHint(event,pointer){if(!isMac||!popupReady)return;const hint=hintFor(event,{ocrEnabled:preferences.ocrEnabled},hintsSeen);if(!hint)return;showHint(t(hint.textKey),pointer,hint.key);}
+async function showHint(text,pointer,key){
   let id=-1,pending=false;
   // The popup measures the text first; the window takes that size only if no newer press or hint came meanwhile.
   try{hidePopup();id=requestId;hintPending++;pending=true;
     const size=await Promise.race([popup.webContents.executeJavaScript(`window.yomiDesktop.hint(${JSON.stringify(text)})`),new Promise((_,reject)=>setTimeout(()=>reject(new Error('hint-timeout')),3000))]);hintPending--;pending=false;if(id!==requestId)return;
     popup.setMinimumSize(1,1);popup.setBounds(hintPlace(size,pointer,screen.getDisplayNearestPoint(pointer).workArea));
-    popup.showInactive();popup.moveTop();hintOpen=true;popupSession.hint(Math.min(4500,Math.max(2500,1500+60*text.length)));
+    popup.showInactive();popup.moveTop();hintOpen=true;if(key)hintsSeen.add(key);/* seen only once it was really shown */popupSession.hint(Math.min(4500,Math.max(2500,1500+60*text.length)));
   }catch(e){if(pending)hintPending--;log('hint-error',errorMessage(e));if(id===-1||id===requestId)hidePopup();}
 }
 const debugLog=(...a)=>{if(process.env.YOMIDESKTOP_DEBUG)log(...a);};
@@ -259,22 +263,22 @@ async function lookup(raw){
 function checkScreenGrant(){
   if(!screenProbeWanted({isMac,ocrEnabled:preferences.ocrEnabled,hasNative:Boolean(native),nativeReady:Boolean(status.native),screen:status.permissions?.screen,checking:screenChecking,shuttingDown}))return;
   screenChecking=true;const child=native;
-  execFile(path.join(__dirname,'native','TextProbe-mac'),['--status'],{timeout:3000,killSignal:'SIGKILL'},(error,out)=>{screenChecking=false;
+  execFile(macHelper,['--status'],{timeout:3000,killSignal:'SIGKILL'},(error,out)=>{screenChecking=false;
     const step=screenGrantStep({armed:screenRestartArmed,sameChild:native===child,nativeReady:Boolean(status.native),screen:status.permissions?.screen,ocrEnabled:preferences.ocrEnabled,shuttingDown,busy:Boolean(popupVisible()||hintOpen||hintPending||popupSession.active||nativeBusySince)},{error,out});
-    screenRestartArmed=step.armed;if(step.restart&&native===child){log('screen-granted','helper restart');helperProcess.killChild(child);}});
+    screenRestartArmed=step.armed;if(step.restart&&native===child){log('screen-granted','helper restart');intendedKill=child;helperProcess.killChild(child);}});
 }
 // F4/F7: the helper's lifecycle decisions come from nativeLifecycle; the flags change before setStatus (the menu skips unchanged menus).
 function nativeEvent(event){const next=nativeLifecycle({failedSpawns,nativeFailed,isMac,shuttingDown},event);failedSpawns=next.failedSpawns;nativeFailed=next.nativeFailed;return next;}
 function startNative(){
   if(shuttingDown)return;
-  let sawReady=false;
-  const child=native=spawn(path.join(__dirname,'native',isMac?'TextProbe-mac':'TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});native.stdin.on('error',e=>log('native-stdin-error',errorMessage(e)));sendOwnPids();
+  let sawReady=false,readyAt=0;
+  const child=native=spawn(isMac?macHelper:path.join(__dirname,'native','TextProbe.exe'),[],{windowsHide:true,stdio:['pipe','pipe','pipe']});native.stdin.on('error',e=>log('native-stdin-error',errorMessage(e)));sendOwnPids();
   native.on('error',e=>{log('native-error',errorMessage(e));const step=nativeEvent({kind:'error',pidDefined:child.pid!==undefined});if(step.phaseKey)setStatus({native:false,...phase(step.phaseKey)});});
   native.stderr.on('data',d=>{if(process.env.YOMIDESKTOP_DEBUG)for(const line of String(d).trim().split('\n'))log('native-debug',line);});
   const lines=readline.createInterface({input:native.stdout});
   lines.on('line',line=>{let event;try{event=JSON.parse(line);}catch{return;}
     switch(event.kind){
-      case 'ready':sawReady=true;nativeEvent({kind:'ready'});popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();break;
+      case 'ready':sawReady=true;readyAt=Date.now();nativeEvent({kind:'ready'});popupSession.newReader();log('native-ready');setStatus({native:true});sendOwnPids();break;
       case 'shortcut-hook':log('shortcut-hook',event.ok?'ready':'polling-fallback');break;
       case 'ocr-ready':status.ocrAvailable=Boolean(event.available);setStatus({ocr:ocrText()});log('ocr-ready',event.available?'ja':'unavailable');break;
       case 'shift-down':popupSession.shiftDown(event.gesture);debugLog('key-down',`gesture ${event.gesture} closes ${popupSession.suppressed===event.gesture}`);break;
@@ -311,7 +315,7 @@ function startNative(){
       case 'raise-app':log('raise-anki',event.result);break;
     }
   });
-  native.on('exit',()=>{nativeBusySince=0;const step=nativeEvent({kind:'exit',sawReady});hidePopup();setStatus({native:false,...(step.phaseKey?phase(step.phaseKey):{})});if(step.restart){log('native-restart');setTimeout(startNative,1000);}else if(step.phaseKey)log('native-gave-up',`${failedSpawns} starts without ready`);});
+  native.on('exit',()=>{nativeBusySince=0;const step=nativeEvent({kind:'exit',sawReady,ranMs:sawReady?Date.now()-readyAt:0,intended:intendedKill===child});/* our own kills (grant restart, hung reader) are not crashes */hidePopup();setStatus({native:false,...(step.phaseKey?phase(step.phaseKey):{})});if(step.restart){log('native-restart');setTimeout(startNative,1000);}else if(step.phaseKey)log('native-gave-up',`${failedSpawns} failed starts`);});
 }
 // Setup wizard and repair: download and import suggested dictionaries, one at a time. Two imports of the same
 // dictionary running together both write it (it then shows twice), so a request made while one runs gets its result.
@@ -406,7 +410,7 @@ async function handleCommand(event,name,payload={}){
         // Any keyboard key except Esc (closes the popup), or the middle/side mouse buttons (4-6); Shift/Ctrl/Alt use their own entries.
         const code=Number(payload.code),label=String(payload.label||'').trim().slice(0,20);
         const modifier={16:'shift',17:'ctrl',18:'alt'}[code];
-        if(modifier)next=modifier;else{if(!Number.isInteger(code)||code<4||code===7||code>254||code===27||!label)throw new Error(t('err.badKey'));preferences.customKey={code,label};}
+        if(modifier)next=modifier;else{if(!Number.isInteger(code)||code<4||code===7||code>254||code===27||!label||(isMac&&!macKeySupported(code)))throw new Error(t('err.badKey'));preferences.customKey={code,label};}
       }else if(!scanKeys[next])throw new Error(t('err.badKey'));
       preferences.scanKey=next;savePrefs();sendOwnPids();
       const wanted=scanKey().yomitan;
@@ -485,6 +489,7 @@ else{
     if(verb==='perms'){fakePerms=x==='real'?null:{accessibility:x==='1',screen:y==='1'};if(tray)refreshTray();}
     if(verb==='hint'&&isMac&&popupReady)showHint(t(x||'hint.screen'),screen.getCursorScreenPoint());
     if(verb==='tray')debugLog('debug-tray',lastTrayJson);
+    if(verb==='grantcheck')checkScreenGrant();
     if(verb==='hide')hidePopup();else if(verb==='scan')native?.stdin?.write(JSON.stringify({debugScan:{x:Number(x),y:Number(y)}})+'\n');});
   ipcMain.handle('desktop:command',handleCommand);
   ipcMain.on('desktop:close-popup',e=>{if(popup?.webContents===e.sender)hidePopup();});
@@ -508,7 +513,7 @@ else{
       startNative();log('application-ready');
       // macOS (spec 6 R3.4): look at the permissions every minute, without the Screen Recording probe (it can bring back the system notice).
       if(isMac)permissionPoll=setInterval(()=>{if(native?.stdin?.writable)native.stdin.write(JSON.stringify({checkPermissions:true,probeScreen:false})+'\n');checkScreenGrant();},60000);
-      watchdog=setInterval(()=>{if(nativeBusySince&&Date.now()-nativeBusySince>7000){log('provider-timeout');nativeBusySince=0;if(isMac)helperProcess.killChild(native);else native?.kill();}},1000);
-    }catch(e){log('startup-error',e.stack||errorMessage(e));startupFailed=true;setStatus({phase:errorMessage(e),phaseKey:null,ready:false,error:true});if(testMode){fs.writeFileSync(path.join(data,'self-test-error.txt'),e.stack||String(e));app.exit(1);}else mainWindow.show();}
+      watchdog=setInterval(()=>{if(nativeBusySince&&Date.now()-nativeBusySince>7000){log('provider-timeout');nativeBusySince=0;intendedKill=native;if(isMac)helperProcess.killChild(native);else native?.kill();}},1000);
+    }catch(e){log('startup-error',e.stack||errorMessage(e));startupFailed=true;setStatus(phase('phase.startFailed'));if(testMode){fs.writeFileSync(path.join(data,'self-test-error.txt'),e.stack||String(e));app.exit(1);}else mainWindow.show();}
   });
 }

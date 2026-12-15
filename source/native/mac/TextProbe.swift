@@ -54,7 +54,11 @@ let vkToMac: [Int: UInt16] = {
         0x4C: 37, 0x4A: 38, 0x4B: 40, 0x4E: 45, 0x4D: 46, 0x20: 49, 0x09: 48, 0x08: 51, 0x0D: 36,
         0xC0: 50, 0xBD: 27, 0xBB: 24, 0xDB: 33, 0xDD: 30, 0xDC: 42, 0xBA: 41, 0xDE: 39, 0xBC: 43, 0xBE: 47, 0xBF: 44,
         0x25: 123, 0x27: 124, 0x28: 125, 0x26: 126, 0x2E: 117, 0x24: 115, 0x23: 119, 0x21: 116, 0x22: 121,
+        // Keypad: * + - . / and Clear; Chromium reports Help (the Insert key of PC keyboards) as Insert.
+        0x6A: 67, 0x6B: 69, 0x6D: 78, 0x6E: 65, 0x6F: 75, 0x0C: 71, 0x2D: 114,
     ]
+    let pad: [UInt16] = [82, 83, 84, 85, 86, 87, 88, 89, 91, 92]
+    for (i, code) in pad.enumerated() { m[0x60 + i] = code }  // keypad 0–9
     let f: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
     for (i, code) in f.enumerated() { m[0x70 + i] = code }  // F1–F20
     return m
@@ -308,8 +312,13 @@ final class ContentCache { private let lock = NSLock(); private var value: (SCSh
               c.displays.contains(where: { $0.displayID == display }),
               c.applications.contains(where: { own.contains($0.processID) }) else { return nil }  // own also holds helper pids
         return c }
-    func set(_ c: SCShareableContent) { lock.lock(); value = (c, .now()); lock.unlock() } }
+    func set(_ c: SCShareableContent) { lock.lock(); value = (c, .now()); lock.unlock() }
+    func clear() { lock.lock(); value = nil; lock.unlock() } }
 let shareableContent = ContentCache()
+/// Screen Recording turned off: ScreenCaptureKit answers "user declined", not a generic failure.
+func shotFor(_ error: Error) -> Shot {
+    (error as NSError).domain == SCStreamErrorDomain && (error as NSError).code == SCStreamError.Code.userDeclined.rawValue ? .denied : .failed
+}
 
 func capture(around p: CGPoint, size: CGSize = captureSize, own: Set<pid_t>) -> Shot {
     guard let (display, bounds) = displayFor(p) else { return .failed }
@@ -323,10 +332,7 @@ func capture(around p: CGPoint, size: CGSize = captureSize, own: Set<pid_t>) -> 
         // All windows, not only on-screen ones: our popup is listed even while hidden, so a kept list still excludes it.
         if let cached = shareableContent.get(display: display, own: own) { content = cached }
         else { do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false); shareableContent.set(content) }
-        catch {
-            let declined = (error as NSError).domain == SCStreamErrorDomain && (error as NSError).code == SCStreamError.Code.userDeclined.rawValue
-            box.set(declined ? .denied : .failed); return
-        } }
+        catch { box.set(shotFor(error)); return } }
         guard let scDisplay = content.displays.first(where: { $0.displayID == display }) else { return }
         let ours = content.applications.filter { own.contains($0.processID) }
         let filter = SCContentFilter(display: scDisplay, excludingApplications: ours, exceptingWindows: [])
@@ -335,10 +341,13 @@ func capture(around p: CGPoint, size: CGSize = captureSize, own: Set<pid_t>) -> 
         config.sourceRect = region.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
         config.width = Int(region.width * scale); config.height = Int(region.height * scale)
         config.showsCursor = false
-        if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { box.set(.image(image, region)) }
+        do { box.set(.image(try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config), region)) }
+        catch { box.set(shotFor(error)) }
     }
     _ = done.wait(timeout: .now() + 3)
     let shot = box.close()
+    // A failed capture may come from a kept list that predates a revoked permission: ask afresh next time.
+    if case .image = shot {} else { shareableContent.clear() }
     let before = screenGranted.value
     if case .image = shot { screenGranted.value = true } else if case .denied = shot { screenGranted.value = false }
     if screenGranted.value != before { DispatchQueue.main.async { probe.checkPermissions() } }
