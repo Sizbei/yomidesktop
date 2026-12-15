@@ -35,3 +35,12 @@ test('reset() clears the hint and cancels its timer',()=>{const t=hintSetup();t.
 test('with a real popup and no hint, a press still suppresses as before',()=>{const t=hintSetup();t.session.shiftDown(1);t.open();t.session.shiftDown(2);assert.equal(t.closes,1);assert(!t.session.accepts({gesture:2,sequence:1}));});
 test('holding the key and moving over unreadable text keeps the hint up',()=>{const t=hintSetup();t.session.hint(3000);t.session.begin({x:300,y:300});t.session.pointer({x:301,y:300});t.session.empty();for(const id of [...t.timers])if(id.ms===180)id.fn();assert.equal(t.closes,0);assert(t.session.hintShowing);});
 test('the hint timer waits for a lookup still running instead of killing it',()=>{const t=hintSetup();t.session.hint(3000);const pending=t.hintTimer(3000);t.session.begin({x:15,y:15});pending.fn();assert.equal(t.closes,0);assert(t.session.hintShowing);const again=t.hintTimer(250);assert(again,'rescheduled');t.session.empty();again.fn();assert.equal(t.closes,1);assert(!t.session.hintShowing);});
+test('hold and move: a later scan of the held press is accepted over a hint and the popup replaces it for good',()=>{
+  // Mirrors main: showHint's hidePopup() resets, the hint shows, then a scan over real text runs lookup(), which parks the hint (clearHint) before shown().
+  const t=hintSetup();t.session.shiftDown(1);t.session.noteScan(3);t.session.reset();t.session.hint(3000);const pending=t.hintTimer(3000);
+  t.session.noteScan(4);assert(t.session.accepts({gesture:1,sequence:4}),'the held press still reaches lookup');
+  t.session.begin({x:15,y:15},{x:10,y:10,width:20,height:20},true);t.session.pointer({x:16,y:15});assert.equal(t.closes,0,'moving under a hint closes nothing');
+  t.session.clearHint();assert(!t.timers.has(pending),'parking the hint cancels its timer');
+  t.open();pending.fn();assert(t.visible,'a stale hint timer cannot close the popup');assert.equal(t.closes,0);
+  assert(!t.session.accepts({gesture:1,sequence:3}),'the scan that earned the hint stays rejected');
+});

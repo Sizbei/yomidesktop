@@ -132,6 +132,63 @@ test('hintPlace: a missing or broken measurement falls back to 420x64',()=>{
   }
   assert.deepEqual(core.hintPlace(null,{x:10,y:40},{x:0,y:0,width:300,height:50}),{x:0,y:0,width:300,height:50},'the fallback is capped by a narrow work area');
 });
+// Second-display placement: the rectangle stays inside the work area, in whole pixels, and leaves the pointer uncovered.
+const hintInside=(r,a)=>r.x>=a.x&&r.y>=a.y&&r.x+r.width<=a.x+a.width&&r.y+r.height<=a.y+a.height&&Object.values(r).every(Number.isInteger);
+const hintCovers=(r,p)=>p.x>=r.x&&p.x<r.x+r.width&&p.y>=r.y&&p.y<r.y+r.height;
+test('hintPlace: displays left, right, above and below the primary, with menu bar and Dock insets',()=>{
+  const areas=[
+    {x:0,y:25,width:1440,height:875},        // primary, menu bar inset
+    {x:80,y:25,width:1360,height:875},       // primary, Dock on the left
+    {x:0,y:25,width:1440,height:805},        // primary, Dock at the bottom
+    {x:-1920,y:0,width:1920,height:1080},    // left of the primary
+    {x:-2560,y:-400,width:2560,height:1415}, // left and higher, with its own menu bar
+    {x:1440,y:-300,width:2560,height:1415},  // right and higher
+    {x:1440,y:600,width:1280,height:720},    // right and lower
+    {x:0,y:-1440,width:2560,height:1440},    // above
+    {x:-300,y:900,width:1920,height:1055},   // below, offset left
+    {x:-800,y:-600,width:800,height:600}     // small, up and left
+  ];
+  const sizes=[{width:60,height:44},{width:207.49,height:60.2},{width:396.2,height:83.4},{width:600,height:64},null];
+  for(const a of areas)for(const size of sizes){
+    const xs=[a.x-1,a.x,a.x+1,a.x+11,a.x+12,a.x+Math.floor(a.width/2),a.x+a.width-433,a.x+a.width-432,a.x+a.width-13,a.x+a.width-1,a.x+a.width];
+    const ys=[a.y-1,a.y,a.y+1,a.y+55,a.y+56,a.y+96,a.y+Math.floor(a.height/2),a.y+a.height-109,a.y+a.height-108,a.y+a.height-1,a.y+a.height];
+    for(const x of xs)for(const y of ys)for(const p of [{x,y},{x:x+0.5,y:y+0.25}]){
+      const r=core.hintPlace(size,p,a),info=JSON.stringify({a,size,p,r});
+      assert(hintInside(r,a),`outside: ${info}`);
+      assert(!hintCovers(r,p),`covers the pointer: ${info}`);
+    }
+  }
+});
+test('hintPlace: pointer on the border between two displays stays clear on either side',()=>{
+  const left={x:0,y:25,width:1440,height:875},right={x:1440,y:0,width:1920,height:1080},size={width:200,height:44};
+  // Electron may hand either display's work area for x=1440: on the right one the hint goes right, on the left one it is kept inside.
+  assert.deepEqual(core.hintPlace(size,{x:1440,y:500},right),{x:1452,y:444,width:200,height:44});
+  assert.deepEqual(core.hintPlace(size,{x:1440,y:500},left),{x:1240,y:444,width:200,height:44});
+  // A display below: the pointer on its top row flips below the pointer, inside that display.
+  const below={x:0,y:900,width:1440,height:900};
+  assert.deepEqual(core.hintPlace(size,{x:300,y:900},below),{x:312,y:924,width:200,height:44});
+  // The display above holds the hint when the pointer is on its last row.
+  const above={x:0,y:-1080,width:1920,height:1080};
+  assert.deepEqual(core.hintPlace(size,{x:300,y:-1},above),{x:312,y:-57,width:200,height:44});
+});
+test('hintPlace: each edge of a negative-origin display',()=>{
+  const a={x:-1920,y:-1080,width:1920,height:1080},size={width:200,height:44};
+  assert.deepEqual(core.hintPlace(size,{x:-1920,y:-540},a),{x:-1908,y:-596,width:200,height:44},'left edge');
+  assert.deepEqual(core.hintPlace(size,{x:-1,y:-540},a),{x:-200,y:-596,width:200,height:44},'right edge: kept inside, above the pointer');
+  assert.deepEqual(core.hintPlace(size,{x:-960,y:-1080},a),{x:-948,y:-1056,width:200,height:44},'top edge: below the pointer');
+  assert.deepEqual(core.hintPlace(size,{x:-960,y:-1},a),{x:-948,y:-57,width:200,height:44},'bottom edge: above the pointer');
+});
+test('hintPlace: a work area smaller than the hint is filled, never exceeded',()=>{
+  for(const a of [{x:-500,y:-90,width:300,height:50},{x:1440,y:-30,width:100,height:20}]){
+    for(const p of [{x:a.x,y:a.y},{x:a.x+a.width-1,y:a.y+a.height-1},{x:a.x+a.width/2,y:a.y+a.height/2}])
+      assert.deepEqual(core.hintPlace({width:396.2,height:83.4},p,a),a,JSON.stringify(p));
+  }
+});
+test('hintPlace: fractional pointers give whole pixels inside the area',()=>{
+  const a={x:-1920,y:0,width:1920,height:1080};
+  assert.deepEqual(core.hintPlace({width:200,height:44},{x:-1000.5,y:500.5},a),{x:-988,y:445,width:200,height:44});
+  assert.deepEqual(core.hintPlace({width:200,height:44},{x:-0.4,y:0.6},a),{x:-200,y:25,width:200,height:44});
+});
 const trayBase={enabled:true,accessibility:true,screenRecording:true,ocrEnabled:false,installing:false,startAtLogin:false,keyLabel:'Shift'};
 const trayIds=m=>m.items.map(i=>i.type==='separator'?'-':i.id);
 test('trayModel: seven states in priority order',()=>{
@@ -220,6 +277,51 @@ test('screenGrantStep: one restart per grant, only when it is safe',()=>{
   assert.deepEqual(core.screenGrantStep({...clear,armed:false},granted),{restart:false,armed:false},'disarmed: no restart');
   for(const bad of [{sameChild:false},{nativeReady:false},{screen:true},{screen:undefined},{ocrEnabled:false},{shuttingDown:true},{busy:true}])
     assert.deepEqual(core.screenGrantStep({...clear,...bad},granted),{restart:false,armed:true},JSON.stringify(bad));
+});
+// The checkScreenGrant wiring in main.cjs, as a model: each poll asks the running helper (it sees a revoke at once,
+// a grant only after a restart), then probes `--status` when screenProbeWanted, then feeds screenGrantStep.
+function grantSim({os=false,helperScreen=false}={}){
+  const t=translator('en');
+  const s={os,helperScreen,nativeReady:true,armed:true,restarts:0,probes:0,busy:false};
+  const poll=()=>{
+    if(s.os===false)s.helperScreen=false;
+    if(!core.screenProbeWanted({isMac:true,ocrEnabled:true,hasNative:true,nativeReady:s.nativeReady,screen:s.helperScreen,checking:false,shuttingDown:false}))return;
+    s.probes++;
+    const step=core.screenGrantStep({armed:s.armed,sameChild:true,nativeReady:s.nativeReady,screen:s.helperScreen,ocrEnabled:true,shuttingDown:false,busy:s.busy},{error:null,out:JSON.stringify({screen:s.os})});
+    s.armed=step.armed;
+    if(step.restart){s.restarts++;s.nativeReady=false;s.helperScreen=s.respawnSees??s.os;s.nativeReady=true;}
+  };
+  const tray=()=>core.trayModel(core.trayInput({preferences:{enabled:true,ocrEnabled:true,startAtLogin:false},status:{native:s.nativeReady,permissions:{accessibility:true,screen:s.helperScreen}},engineReady:true,dbBusy:false,startupFailed:false,nativeFailed:false,fakePerms:null,keyLabel:'Shift'}),t).items[0].label;
+  return {s,poll,tray,ready:t('tray.state.ready',{key:'Shift'}),waiting:t('tray.state.screen',{key:'Shift'})};
+}
+test('screen grant sequence: denied at launch, granted, revoked, granted again: one restart per grant',()=>{
+  const {s,poll,tray,ready,waiting}=grantSim();
+  assert.equal(tray(),waiting,'launch without the grant');
+  poll();poll();
+  assert.equal(s.restarts,0,'denied polls never restart');assert.equal(s.armed,true);assert.equal(tray(),waiting);
+  s.os=true;poll();
+  assert.equal(s.restarts,1,'the first poll that sees the grant restarts the helper');assert.equal(tray(),ready,'tray back to ready');
+  const probesAfterGrant=s.probes;poll();poll();poll();
+  assert.equal(s.restarts,1,'later polls with the grant: no second restart');
+  assert.equal(s.probes,probesAfterGrant,'no more --status runs once the helper reports the grant');
+  s.os=false;poll();
+  assert.equal(s.restarts,1,'a revoke does not restart');assert.equal(s.armed,true,'a revoke re-arms');assert.equal(tray(),waiting);
+  s.os=true;poll();poll();
+  assert.equal(s.restarts,2,'granted again: exactly one more restart');assert.equal(tray(),ready);
+});
+test('screen grant sequence: a grant seen while busy waits for the next poll, then restarts once',()=>{
+  const {s,poll,tray,ready}=grantSim();
+  s.os=true;s.busy=true;poll();poll();
+  assert.equal(s.restarts,0,'never restart under a popup or hint');assert.equal(s.armed,true,'stays armed');
+  s.busy=false;poll();poll();
+  assert.equal(s.restarts,1);assert.equal(tray(),ready);
+});
+test('screen grant sequence: a restarted helper that still cannot see the grant is not restarted in a loop',()=>{
+  const {s,poll,tray,waiting}=grantSim();
+  s.respawnSees=false;s.os=true;
+  for(let i=0;i<5;i++)poll();
+  assert.equal(s.restarts,1,'one restart per grant, even if it did not help');
+  assert.equal(s.armed,false);assert.equal(tray(),waiting,'tray keeps asking for the grant');
 });
 test('nativeLifecycle: mac stops after three helpers that never got ready',()=>{
   let s={failedSpawns:0,nativeFailed:false,isMac:true,shuttingDown:false};
